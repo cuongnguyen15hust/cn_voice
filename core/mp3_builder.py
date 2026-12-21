@@ -1,0 +1,550 @@
+import asyncio
+from dataclasses import dataclass, field
+import hashlib
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+import zipfile
+
+import aiohttp
+import edge_tts
+
+from core.parser import DialoguePair
+
+# Chuẩn MPEG-2 Layer III do Edge TTS xuất ra (audio-24khz-48kbitrate-mono-mp3):
+# - Sample rate: 24,000 Hz | Bitrate: 48,000 bps (CBR) | Mono
+# - Thời lượng 1 frame = 576 / 24000 = 0.024s (24ms) | Kích thước 1 frame = 144 bytes
+FRAME_DURATION_SEC = 0.024
+FRAME_SIZE_BYTES = 144
+CBR_BITRATE_BPS = 48000
+
+SILENT_MP3_FRAME: bytes = (
+    b"\xff\xf3\x64\xc4"
+    b"\x00\x00\x00\x03\x48\x00\x00\x00\x00"
+    + (b"\x55" * 131)
+)
+assert len(SILENT_MP3_FRAME) == FRAME_SIZE_BYTES
+
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+CHIME_MP3_PATH = ASSETS_DIR / "chime_sentence.mp3"
+
+VI_VOICES = [
+    {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ - Tự nhiên, rõ ràng)"},
+    {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam - Trầm ấm)"},
+]
+
+ZH_VOICES = [
+    {"id": "zh-CN-XiaoxiaoNeural", "label": "Xiaoxiao 晓晓 (Nữ - Phổ thông chuẩn, tự nhiên)"},
+    {"id": "zh-CN-YunxiNeural", "label": "Yunxi 云希 (Nam - Trẻ trung, phát âm rõ)"},
+    {"id": "zh-CN-YunjianNeural", "label": "Yunjian 云健 (Nam - Trầm, dứt khoát)"},
+    {"id": "zh-CN-XiaoyiNeural", "label": "Xiaoyi 晓伊 (Nữ - Nhẹ nhàng)"},
+    {"id": "zh-TW-HsiaoChenNeural", "label": "HsiaoChen 曉臻 (Nữ - Đài Loan)"},
+    {"id": "zh-TW-YunJheNeural", "label": "YunJhe 雲哲 (Nam - Đài Loan)"},
+]
+
+STEP_TYPES_META: Dict[str, Dict[str, str]] = {
+    "vi": {"label": "Tiếng Việt", "short": "Việt"},
+    "zh_normal": {"label": "Trung (Bình thường)", "short": "Trung 1.0x"},
+    "zh_slow": {"label": "Trung (Chậm)", "short": "Trung chậm"},
+    "zh_slower": {"label": "Trung (Rất chậm)", "short": "Trung rất chậm"},
+}
+
+PRESETS: List[Dict[str, Any]] = [
+    {
+        "id": "standard_6",
+        "name": "Học bài mới — 6 bước chuẩn (Mặc định)",
+        "description": "Việt ➔ Trung ➔ Trung chậm ➔ Trung rất chậm ➔ Việt ➔ Trung",
+        "steps": [
+            {"type": "vi", "pause_sec": None},
+            {"type": "zh_normal", "pause_sec": None},
+            {"type": "zh_slow", "pause_sec": None},
+            {"type": "zh_slower", "pause_sec": None},
+            {"type": "vi", "pause_sec": None},
+            {"type": "zh_normal", "pause_sec": None},
+        ],
+    },
+    {
+        "id": "recall_4",
+        "name": "Luyện phản xạ nói (Recall — Tự bật tiếng Trung)",
+        "description": "Nghe Tiếng Việt ➔ Nghỉ 5s để tự nói tiếng Trung ➔ Nghe đáp án Trung 3 lượt",
+        "steps": [
+            {"type": "vi", "pause_sec": 5.0},
+            {"type": "zh_normal", "pause_sec": None},
+            {"type": "zh_slow", "pause_sec": None},
+            {"type": "zh_normal", "pause_sec": None},
+        ],
+    },
+    {
+        "id": "shadowing_4",
+        "name": "Shadowing thuần Trung (Nhại giọng 4 bước)",
+        "description": "Chỉ nghe và nhại theo tiếng Trung từ chuẩn đến chậm rồi chốt lại tốc độ chuẩn",
+        "steps": [
+            {"type": "zh_normal", "pause_sec": None},
+            {"type": "zh_slow", "pause_sec": None},
+            {"type": "zh_slower", "pause_sec": None},
+            {"type": "zh_normal", "pause_sec": None},
+        ],
+    },
+    {
+        "id": "quick_3",
+        "name": "Ôn tập nhanh (3 bước gọn)",
+        "description": "Việt ➔ Trung chậm ➔ Trung bình thường (tiết kiệm 50% thời lượng)",
+        "steps": [
+            {"type": "vi", "pause_sec": None},
+            {"type": "zh_slow", "pause_sec": None},
+            {"type": "zh_normal", "pause_sec": None},
+        ],
+    },
+]
+
+
+def default_steps() -> List[Dict[str, Any]]:
+    return [dict(s) for s in PRESETS[0]["steps"]]
+
+
+@dataclass
+class BuildConfig:
+    vi_voice: str = "vi-VN-HoaiMyNeural"
+    zh_voice: str = "zh-CN-XiaoxiaoNeural"
+    zh_voice_2: str = "zh-CN-YunxiNeural"
+    zh_voice_mode: str = "single"  # "single" | "alternate_sentence" | "alternate_speed"
+    vi_rate: int = 0
+    zh_normal_rate: int = 0
+    zh_slow_rate: int = -25
+    zh_slower_rate: int = -45
+    pause_mode: str = "fixed"      # "fixed" | "dynamic"
+    step_pause_sec: float = 3.0    # Khoảng nghỉ cố định (hoặc mức nghỉ tối thiểu khi bật dynamic)
+    dynamic_multiplier: float = 1.2
+    sentence_pause_sec: float = 5.0
+    intro_mode: str = "none"       # "none" | "chime" | "voice_vi" | "chime_and_voice" | "voice_zh"
+    split_size: int = 0            # 0 = Gộp 1 file; >0 = Số câu tối đa mỗi phần (VD: 20, 25)
+    export_lrc: bool = True
+    steps: List[Dict[str, Any]] = field(default_factory=default_steps)
+    concurrency: int = 5
+
+
+def format_rate(rate_percent: int) -> str:
+    sign = "+" if rate_percent >= 0 else ""
+    return f"{sign}{int(rate_percent)}%"
+
+
+def bytes_to_seconds(byte_count: int) -> float:
+    return (byte_count * 8.0) / CBR_BITRATE_BPS
+
+
+def format_lrc_timestamp(seconds: float) -> str:
+    total_cs = max(0, round(seconds * 100))
+    minutes = total_cs // 6000
+    rem_cs = total_cs % 6000
+    secs = rem_cs // 100
+    cs = rem_cs % 100
+    return f"[{minutes:02d}:{secs:02d}.{cs:02d}]"
+
+
+def make_silence_bytes(duration_sec: float) -> bytes:
+    if duration_sec <= 0:
+        return b""
+    num_frames = round(duration_sec / FRAME_DURATION_SEC)
+    return SILENT_MP3_FRAME * max(0, num_frames)
+
+
+def load_chime_bytes() -> bytes:
+    if CHIME_MP3_PATH.exists():
+        raw = strip_id3_if_present(CHIME_MP3_PATH.read_bytes())
+        if len(raw) >= FRAME_SIZE_BYTES and len(raw) % FRAME_SIZE_BYTES == 0:
+            return raw
+    return make_silence_bytes(0.25)
+
+
+def strip_id3_if_present(mp3_bytes: bytes) -> bytes:
+    data = memoryview(mp3_bytes)
+    pos = 0
+    if len(data) >= 10 and data[:3] == b"ID3":
+        size = (
+            ((data[6] & 0x7F) << 21)
+            | ((data[7] & 0x7F) << 14)
+            | ((data[8] & 0x7F) << 7)
+            | (data[9] & 0x7F)
+        )
+        pos = 10 + size
+    end = len(data)
+    if end - pos >= 128 and data[end - 128 : end - 125] == b"TAG":
+        end -= 128
+    while pos + 2 <= end:
+        if data[pos] == 0xFF and (data[pos + 1] & 0xE0) == 0xE0:
+            break
+        pos += 1
+    return bytes(data[pos:end])
+
+
+def resolve_zh_voice(config: BuildConfig, sentence_index: int, step_type: str) -> str:
+    secondary = config.zh_voice_2 or config.zh_voice
+    if config.zh_voice_mode == "alternate_sentence":
+        return config.zh_voice if (sentence_index % 2 == 1) else secondary
+    if config.zh_voice_mode == "alternate_speed":
+        return config.zh_voice if step_type == "zh_normal" else secondary
+    return config.zh_voice
+
+
+def resolve_step_spec(pair: DialoguePair, step_type: str, config: BuildConfig) -> Tuple[str, str, str]:
+    """Trả về (voice, rate_str, text) cho một bước đọc của cặp câu."""
+    if step_type == "vi":
+        return (config.vi_voice, format_rate(config.vi_rate), pair.vi)
+    zh_v = resolve_zh_voice(config, pair.index, step_type)
+    if step_type == "zh_normal":
+        return (zh_v, format_rate(config.zh_normal_rate), pair.zh)
+    if step_type == "zh_slow":
+        return (zh_v, format_rate(config.zh_slow_rate), pair.zh)
+    if step_type == "zh_slower":
+        return (zh_v, format_rate(config.zh_slower_rate), pair.zh)
+    raise ValueError(f"Loại bước đọc không hợp lệ: {step_type}")
+
+
+def resolve_intro_voice_spec(pair: DialoguePair, config: BuildConfig) -> Optional[Tuple[str, str, str]]:
+    if config.intro_mode in ("voice_vi", "chime_and_voice"):
+        return (config.vi_voice, format_rate(0), f"Câu {pair.index}")
+    if config.intro_mode == "voice_zh":
+        zh_v = resolve_zh_voice(config, pair.index, "zh_normal")
+        return (zh_v, format_rate(0), f"第{pair.index}句")
+    return None
+
+
+async def synthesize_clip_with_cache(
+    text: str,
+    voice: str,
+    rate_str: str,
+    cache_dir: Path,
+    connector: Optional[aiohttp.BaseConnector] = None,
+    max_retries: int = 4,
+) -> bytes:
+    cache_key = hashlib.sha256(f"v1|{voice}|{rate_str}|{text}".encode("utf-8")).hexdigest()
+    cache_file = cache_dir / f"{cache_key}.mp3"
+
+    if cache_file.exists() and cache_file.stat().st_size >= FRAME_SIZE_BYTES:
+        return cache_file.read_bytes()
+
+    last_err: Optional[Exception] = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            comm = edge_tts.Communicate(
+                text=text,
+                voice=voice,
+                rate=rate_str,
+                connector=connector,
+                connect_timeout=8,
+                receive_timeout=15,
+            )
+            buf = bytearray()
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    buf.extend(chunk["data"])
+            cleaned = strip_id3_if_present(bytes(buf))
+            if len(cleaned) < FRAME_SIZE_BYTES:
+                raise RuntimeError(f"Dữ liệu audio trả về quá ngắn cho câu: {text[:30]}")
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_file = cache_dir / f"{cache_key}.tmp"
+            tmp_file.write_bytes(cleaned)
+            tmp_file.replace(cache_file)
+            return cleaned
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last_err = exc
+            if attempt < max_retries:
+                await asyncio.sleep(0.8 * (2 ** (attempt - 1)))
+
+    raise RuntimeError(f"Lỗi gọi Edge TTS sau {max_retries} lần thử ({voice}, {rate_str}): {last_err}")
+
+
+ProgressCallback = Callable[[int, int, int, str], None]
+
+
+def _assemble_single_part(
+    part_pairs: List[DialoguePair],
+    config: BuildConfig,
+    clip_results: Dict[Tuple[str, str, str], bytes],
+    mp3_path: Path,
+    lrc_path: Optional[Path],
+    title: str,
+) -> Dict[str, Any]:
+    chime_bytes = load_chime_bytes() if config.intro_mode in ("chime", "chime_and_voice") else b""
+    short_gap = make_silence_bytes(0.35)
+    after_chime_gap = make_silence_bytes(0.20)
+    sentence_silence = make_silence_bytes(config.sentence_pause_sec)
+    tail_silence = make_silence_bytes(0.5)
+
+    valid_steps = [s for s in (config.steps or default_steps()) if s.get("type") in STEP_TYPES_META]
+    if not valid_steps:
+        valid_steps = default_steps()
+
+    mp3_path.parent.mkdir(parents=True, exist_ok=True)
+    total_bytes = 0
+    lrc_lines: List[str] = [
+        f"[ti:{title}]",
+        "[ar:CN Voice Studio]",
+        "[by:CN Voice Studio]",
+    ]
+    timeline: List[Dict[str, Any]] = []
+
+    with mp3_path.open("wb") as out_f:
+        n_pairs = len(part_pairs)
+        n_steps = len(valid_steps)
+
+        for pos_idx, pair in enumerate(part_pairs):
+            sentence_start_sec = round(bytes_to_seconds(total_bytes), 2)
+
+            # 1. Tín hiệu mở đầu câu (Chuông và/hoặc Giọng đọc số câu)
+            has_intro = False
+            if config.intro_mode in ("chime", "chime_and_voice") and chime_bytes:
+                out_f.write(chime_bytes)
+                total_bytes += len(chime_bytes)
+                has_intro = True
+                if config.intro_mode == "chime_and_voice":
+                    out_f.write(after_chime_gap)
+                    total_bytes += len(after_chime_gap)
+
+            intro_spec = resolve_intro_voice_spec(pair, config)
+            if intro_spec is not None:
+                intro_audio = clip_results[intro_spec]
+                out_f.write(intro_audio)
+                total_bytes += len(intro_audio)
+                has_intro = True
+
+            if has_intro:
+                lrc_lines.append(
+                    f"{format_lrc_timestamp(sentence_start_sec)}"
+                    f"Câu {pair.index}: {pair.zh} ({pair.pinyin}) — {pair.vi}"
+                )
+                timeline.append(
+                    {
+                        "time_sec": sentence_start_sec,
+                        "sentence_index": pair.index,
+                        "step_num": 0,
+                        "total_steps": n_steps,
+                        "step_label": f"Mở đầu Câu {pair.index}",
+                        "step_type": "intro",
+                        "vi": pair.vi,
+                        "zh": pair.zh,
+                        "pinyin": pair.pinyin,
+                    }
+                )
+                out_f.write(short_gap)
+                total_bytes += len(short_gap)
+
+            # 2. Lần lượt các bước đọc theo kịch bản
+            for step_i, step_cfg in enumerate(valid_steps):
+                step_type = step_cfg["type"]
+                step_start_sec = round(bytes_to_seconds(total_bytes), 2)
+                spec = resolve_step_spec(pair, step_type, config)
+                seg_bytes = clip_results[spec]
+                seg_duration_sec = bytes_to_seconds(len(seg_bytes))
+
+                step_short = STEP_TYPES_META[step_type]["short"]
+                if step_type == "vi":
+                    lrc_text = f"#{pair.index} ({step_i + 1}/{n_steps} • {step_short}) {pair.vi} | {pair.zh}"
+                else:
+                    py_part = f" ({pair.pinyin})" if pair.pinyin else ""
+                    lrc_text = f"#{pair.index} ({step_i + 1}/{n_steps} • {step_short}) {pair.zh}{py_part} — {pair.vi}"
+
+                lrc_lines.append(f"{format_lrc_timestamp(step_start_sec)}{lrc_text}")
+                timeline.append(
+                    {
+                        "time_sec": step_start_sec,
+                        "sentence_index": pair.index,
+                        "step_num": step_i + 1,
+                        "total_steps": n_steps,
+                        "step_label": f"Bước {step_i + 1}/{n_steps} • {step_short}",
+                        "step_type": step_type,
+                        "vi": pair.vi,
+                        "zh": pair.zh,
+                        "pinyin": pair.pinyin,
+                    }
+                )
+
+                out_f.write(seg_bytes)
+                total_bytes += len(seg_bytes)
+
+                # Chèn khoảng nghỉ sau bước đọc (trừ bước cuối cùng của câu)
+                if step_i < n_steps - 1:
+                    custom_p = step_cfg.get("pause_sec")
+                    if custom_p is not None and custom_p != "" and float(custom_p) >= 0:
+                        pause_dur = float(custom_p)
+                    elif config.pause_mode == "dynamic":
+                        pause_dur = max(
+                            config.step_pause_sec,
+                            min(15.0, seg_duration_sec * config.dynamic_multiplier),
+                        )
+                    else:
+                        pause_dur = config.step_pause_sec
+
+                    p_bytes = make_silence_bytes(pause_dur)
+                    out_f.write(p_bytes)
+                    total_bytes += len(p_bytes)
+
+            # 3. Khoảng nghỉ chuyển câu
+            if pos_idx < n_pairs - 1:
+                out_f.write(sentence_silence)
+                total_bytes += len(sentence_silence)
+            else:
+                out_f.write(tail_silence)
+                total_bytes += len(tail_silence)
+
+    if lrc_path is not None:
+        lrc_path.write_text("\n".join(lrc_lines) + "\n", encoding="utf-8")
+
+    return {
+        "mp3_path": mp3_path,
+        "lrc_path": lrc_path,
+        "total_bytes": total_bytes,
+        "duration_seconds": round(bytes_to_seconds(total_bytes), 2),
+        "sentence_count": len(part_pairs),
+        "start_index": part_pairs[0].index,
+        "end_index": part_pairs[-1].index,
+        "timeline": timeline,
+    }
+
+
+async def build_lesson_bundle(
+    pairs: List[DialoguePair],
+    config: BuildConfig,
+    output_dir: Path,
+    base_stem: str,
+    cache_dir: Path,
+    on_progress: Optional[ProgressCallback] = None,
+    cancel_event: Optional[asyncio.Event] = None,
+) -> Dict[str, Any]:
+    """
+    Tổng hợp toàn bộ bài học:
+    - Tải song song tất cả đoạn TTS cần thiết (bao gồm cả số thứ tự câu nếu bật)
+    - Xuất 1 file MP3 (+ LRC) hoặc tự chia nhiều phần MP3 (+ LRC) theo split_size
+    - Đóng gói thêm file .ZIP trọn bộ (MP3 + LRC) tiện tải về điện thoại
+    """
+    if not pairs:
+        raise ValueError("Danh sách câu trống.")
+
+    valid_steps = [s for s in (config.steps or default_steps()) if s.get("type") in STEP_TYPES_META]
+    if not valid_steps:
+        valid_steps = default_steps()
+    config.steps = valid_steps
+
+    # Thu thập toàn bộ các đoạn TTS duy nhất cần gọi
+    unique_specs: List[Tuple[str, str, str, int]] = []
+    seen_keys = set()
+
+    for pair in pairs:
+        intro_spec = resolve_intro_voice_spec(pair, config)
+        if intro_spec is not None and intro_spec not in seen_keys:
+            seen_keys.add(intro_spec)
+            unique_specs.append((intro_spec[0], intro_spec[1], intro_spec[2], pair.index))
+
+        for step_cfg in valid_steps:
+            spec = resolve_step_spec(pair, step_cfg["type"], config)
+            if spec not in seen_keys:
+                seen_keys.add(spec)
+                unique_specs.append((spec[0], spec[1], spec[2], pair.index))
+
+    total_clips = len(unique_specs)
+    completed_clips = 0
+    clip_results: Dict[Tuple[str, str, str], bytes] = {}
+    sem = asyncio.Semaphore(max(1, min(config.concurrency, 10)))
+    connector = aiohttp.TCPConnector(limit=12, ttl_dns_cache=300)
+
+    async def worker(voice: str, rate_str: str, txt: str, sentence_idx: int) -> None:
+        nonlocal completed_clips
+        async with sem:
+            if cancel_event and cancel_event.is_set():
+                raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+            audio_bytes = await synthesize_clip_with_cache(
+                text=txt,
+                voice=voice,
+                rate_str=rate_str,
+                cache_dir=cache_dir,
+                connector=connector,
+            )
+            clip_results[(voice, rate_str, txt)] = audio_bytes
+            completed_clips += 1
+            if on_progress:
+                on_progress(
+                    completed_clips,
+                    total_clips,
+                    sentence_idx,
+                    f"Đang tạo giọng đọc câu #{sentence_idx}/{len(pairs)} ({completed_clips}/{total_clips} đoạn âm thanh)",
+                )
+
+    try:
+        tasks = [
+            asyncio.create_task(worker(v, r, t, s_idx))
+            for (v, r, t, s_idx) in unique_specs
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        except Exception:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+    finally:
+        await connector.close()
+
+    if cancel_event and cancel_event.is_set():
+        raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+
+    if on_progress:
+        on_progress(total_clips, total_clips, len(pairs), "Đang ghép file MP3, đồng bộ phụ đề LRC và đóng gói...")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Chia nhóm câu nếu người dùng bật split_size
+    chunks: List[List[DialoguePair]] = []
+    if config.split_size and config.split_size > 0 and len(pairs) > config.split_size:
+        for start in range(0, len(pairs), config.split_size):
+            chunks.append(pairs[start : start + config.split_size])
+    else:
+        chunks.append(pairs)
+
+    parts_info: List[Dict[str, Any]] = []
+    files_to_zip: List[Path] = []
+    is_multi = len(chunks) > 1
+
+    for idx, chunk_pairs in enumerate(chunks, start=1):
+        if is_multi:
+            s_from = chunk_pairs[0].index
+            s_to = chunk_pairs[-1].index
+            part_stem = f"{base_stem}_phan_{idx:02d}_cau_{s_from:03d}-{s_to:03d}"
+        else:
+            part_stem = base_stem
+
+        mp3_path = output_dir / f"{part_stem}.mp3"
+        lrc_path = (output_dir / f"{part_stem}.lrc") if config.export_lrc else None
+
+        p_res = _assemble_single_part(
+            part_pairs=chunk_pairs,
+            config=config,
+            clip_results=clip_results,
+            mp3_path=mp3_path,
+            lrc_path=lrc_path,
+            title=part_stem,
+        )
+        files_to_zip.append(mp3_path)
+        if lrc_path and lrc_path.exists():
+            files_to_zip.append(lrc_path)
+        parts_info.append(p_res)
+
+    zip_path: Optional[Path] = None
+    if len(files_to_zip) >= 2:
+        zip_path = output_dir / f"{base_stem}_tron_bo.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+            for fp in files_to_zip:
+                zf.write(fp, arcname=fp.name)
+
+    total_bytes_all = sum(p["total_bytes"] for p in parts_info)
+    total_duration_all = round(sum(p["duration_seconds"] for p in parts_info), 2)
+
+    return {
+        "parts": parts_info,
+        "zip_path": zip_path,
+        "total_bytes": total_bytes_all,
+        "duration_seconds": total_duration_all,
+        "sentence_count": len(pairs),
+        "part_count": len(parts_info),
+    }
