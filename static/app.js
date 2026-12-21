@@ -37,6 +37,7 @@ const els = {
   btnAddStep: document.getElementById("btnAddStep"),
   btnResetSteps: document.getElementById("btnResetSteps"),
   btnAddRow: document.getElementById("btnAddRow"),
+  btnSendToVocab: document.getElementById("btnSendToVocab"),
   viVoice: document.getElementById("viVoice"),
   zhVoiceMode: document.getElementById("zhVoiceMode"),
   zhVoice: document.getElementById("zhVoice"),
@@ -452,22 +453,68 @@ async function loadConfig(isInitial = false) {
   renderRecentFiles(data.recent_files || []);
 }
 
-// --- Nghe thử ---
+// --- Nghe thử & Shared Neural TTS Cache ---
+const neuralAudioCache = new Map();
+
 async function playPreview(text, voice, rate) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  const key = `${voice}|${Number(rate)}|${clean}`;
+  if (neuralAudioCache.has(key)) {
+    els.previewAudio.src = neuralAudioCache.get(key);
+    els.previewAudio.play().catch(() => {});
+    return;
+  }
   const res = await fetch("/api/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, voice, rate: Number(rate) }),
+    body: JSON.stringify({ text: clean, voice, rate: Number(rate) }),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    alert(err.error || "Không thể tạo âm thanh nghe thử.");
-    return;
+    throw new Error("Không thể tạo âm thanh nghe thử.");
   }
   const blob = await res.blob();
-  els.previewAudio.src = URL.createObjectURL(blob);
-  els.previewAudio.play();
+  const blobUrl = URL.createObjectURL(blob);
+  neuralAudioCache.set(key, blobUrl);
+  els.previewAudio.src = blobUrl;
+  await els.previewAudio.play().catch(() => {});
 }
+
+// Cho phép module Ôn Từ Vựng gọi trực tiếp giọng AI Neural đang chọn
+window.speakNeuralChinese = async function (text, ratePercent = 0) {
+  const voice = els.zhVoice?.value || "zh-CN-XiaoxiaoNeural";
+  await playPreview(text, voice, ratePercent);
+};
+
+// Chuyển đổi qua lại giữa Phòng Thu MP3 và Ôn Từ Vựng
+window.switchWorkspace = function (ws) {
+  const isVocab = ws === "vocab";
+  document.getElementById("viewVoiceStudio")?.classList.toggle("hidden", isVocab);
+  document.getElementById("viewVocabStudio")?.classList.toggle("hidden", !isVocab);
+  document.getElementById("wsTabVoice")?.classList.toggle("active", !isVocab);
+  document.getElementById("wsTabVocab")?.classList.toggle("active", isVocab);
+  document.getElementById("sidebarToggleBtn")?.classList.toggle("hidden", !isVocab);
+  localStorage.setItem("cn_voice_active_ws", ws);
+};
+
+// Nhận danh sách từ vựng / câu ví dụ từ HanziLet Pro đẩy sang Phòng Thu MP3
+window.importPairsToVoiceStudio = async function (pairsList, suggestedName) {
+  if (!Array.isArray(pairsList) || !pairsList.length) return;
+  const textLines = [];
+  pairsList.forEach((item) => {
+    if (item.vi && item.zh) {
+      textLines.push(item.vi.trim());
+      textLines.push(item.zh.trim());
+    }
+  });
+  els.dialogueInput.value = textLines.join("\n");
+  if (suggestedName) {
+    els.filenameInput.value = suggestedName;
+  }
+  await parseNow(true);
+  window.switchWorkspace("voice");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+};
 
 window.previewPairLine = function (idx, lang) {
   const item = currentPairs[idx];
@@ -740,6 +787,21 @@ els.btnAddRow.addEventListener("click", () => {
   renderPairsTable();
   syncPairsBackToTextarea();
 });
+
+els.btnSendToVocab?.addEventListener("click", () => {
+  if (!currentPairs.length) {
+    alert("Danh sách câu đang trống. Hãy nhập các cặp câu trước khi tạo bộ thẻ ôn tập.");
+    return;
+  }
+  if (typeof window.openDeckCreatorFromDialogue === "function") {
+    const suggested = els.filenameInput.value.trim() || `Hội thoại (${currentPairs.length} câu)`;
+    window.openDeckCreatorFromDialogue(currentPairs, suggested);
+  }
+});
+
+document.getElementById("wsTabVoice")?.addEventListener("click", () => window.switchWorkspace("voice"));
+document.getElementById("wsTabVocab")?.addEventListener("click", () => window.switchWorkspace("vocab"));
+document.getElementById("brandLogo")?.addEventListener("click", () => window.switchWorkspace("voice"));
 
 [
   els.viVoice,

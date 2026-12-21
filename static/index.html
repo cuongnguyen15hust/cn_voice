@@ -1,303 +1,645 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CN Voice Studio v2 — Luyện Nghe Hội Thoại Việt - Trung</title>
+  <title>CN Voice &amp; HanziLet Pro — Phòng Thu MP3 &amp; Ôn Từ Vựng Tiếng Trung</title>
   <link rel="stylesheet" href="/static/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js" defer></script>
 </head>
 <body>
-  <div class="app-container">
-    <!-- Thanh tiêu đề & Quản lý Bộ Bài Học (Tính năng 7) -->
-    <header class="header">
-      <div>
-        <div class="title-row">
-          <h1>CN Voice Studio <span class="v-tag">v2.0</span></h1>
-          <span class="draft-status" id="draftStatus">Đã tự lưu nháp</span>
+  <!-- THANH ĐIỀU HƯỚNG HỢP NHẤT -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="sidebarToggleBtn" class="icon-btn mobile-only hidden" title="Mở danh sách bộ từ">☰</button>
+      <div class="brand" id="brandLogo">
+        <span class="brand-logo">漢</span>
+        <div class="brand-text">
+          <span class="brand-name">CN Voice <span class="accent">&amp; HanziLet</span></span>
+          <span class="brand-sub" id="brandSubText">Phòng thu MP3/LRC &amp; Kho 1.139+ từ vựng</span>
         </div>
-        <p class="subtitle">Tạo MP3 + Phụ đề đồng bộ LRC (Chữ Hán • Pinyin • Nghĩa Việt) luyện phản xạ hội thoại</p>
       </div>
 
-      <div class="project-bar">
-        <select id="projectSelect" title="Chọn bộ bài học đã lưu">
-          <option value="">-- Bộ bài học đã lưu --</option>
-        </select>
-        <button type="button" class="btn btn-outline btn-sm" id="btnSaveProject">💾 Lưu bài học</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="btnDeleteProject" title="Xóa bài học đang chọn">🗑️</button>
-        <div class="header-badge" id="pairCountBadge">0 cặp câu</div>
-      </div>
-    </header>
+      <!-- Chuyển đổi 2 không gian làm việc chính -->
+      <nav class="workspace-nav">
+        <button type="button" class="ws-tab active" data-ws="voice" id="wsTabVoice">
+          <span>🎙️ Phòng Thu MP3 &amp; LRC</span>
+        </button>
+        <button type="button" class="ws-tab" data-ws="vocab" id="wsTabVocab">
+          <span>🎓 Ôn Từ Vựng &amp; Ngữ Pháp</span>
+          <span class="ws-pill" id="wsVocabTotalPill">1139</span>
+        </button>
+      </nav>
+    </div>
 
-    <!-- Kịch bản đọc tương tác & Preset (Tính năng 4) -->
-    <section class="card pipeline-card">
-      <div class="pipeline-header">
-        <div class="preset-row">
-          <label for="presetSelect" class="section-label">Kịch bản đọc mỗi câu:</label>
-          <select id="presetSelect" class="preset-select"></select>
+    <!-- Tìm kiếm từ vựng toàn cục -->
+    <div class="topbar-search">
+      <span class="search-icon">🔍</span>
+      <input
+        type="text"
+        id="globalSearchInput"
+        placeholder="Tra nhanh từ vựng (Chữ Hán, Pinyin không dấu, Hán Việt, Nghĩa)... [/]"
+        autocomplete="off"
+      />
+      <div id="globalSearchResults" class="search-dropdown hidden"></div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="stat-pill" id="streakPill" title="Chuỗi ngày ôn tập liên tiếp">
+        <span>🔥 <strong id="streakCount">0</strong> ngày</span>
+      </div>
+      <div class="stat-pill" title="Tiến độ thuộc từ vựng toàn kho">
+        <span class="dot dot-mastered"></span>
+        <span>Thuộc: <strong id="globalMasteredCount">0</strong>/<span id="globalTotalCount">1139</span></span>
+      </div>
+      <button type="button" id="themeToggleBtn" class="icon-btn" title="Đổi giao diện Sáng / Tối">☀️</button>
+    </div>
+  </header>
+
+  <!-- ===================================================================
+       KHÔNG GIAN 1: PHÒNG THU MP3 & PHỤ ĐỀ LRC (VOICE STUDIO)
+       =================================================================== -->
+  <div id="viewVoiceStudio" class="workspace-view">
+    <div class="app-container">
+      <div class="studio-subheader">
+        <div>
+          <div class="title-row">
+            <h2>🎙️ Phòng Thu Hội Thoại Việt – Trung</h2>
+            <span class="draft-status" id="draftStatus">Đã tự lưu nháp</span>
+          </div>
+          <p class="subtitle">Ghép file MP3 luyện nghe phản xạ + phụ đề đồng bộ LRC (Chữ Hán • Pinyin • Nghĩa Việt)</p>
         </div>
-        <div class="add-step-row">
-          <select id="addStepType" class="add-step-select">
-            <option value="vi">+ Tiếng Việt</option>
-            <option value="zh_normal">+ Trung (Bình thường)</option>
-            <option value="zh_slow">+ Trung (Chậm)</option>
-            <option value="zh_slower">+ Trung (Rất chậm)</option>
+
+        <div class="project-bar">
+          <select id="projectSelect" title="Chọn bộ bài hội thoại đã lưu">
+            <option value="">-- Bài hội thoại đã lưu --</option>
           </select>
-          <button type="button" class="btn btn-outline btn-xs" id="btnAddStep">Thêm bước</button>
-          <button type="button" class="btn btn-ghost btn-xs" id="btnResetSteps">Khôi phục 6 bước chuẩn</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnSaveProject">💾 Lưu bài</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnDeleteProject" title="Xóa bài đang chọn">🗑️</button>
+          <div class="header-badge" id="pairCountBadge">0 cặp câu</div>
         </div>
       </div>
 
-      <div class="pipeline-flow" id="pipelineFlow"></div>
-      <div class="preset-desc" id="presetDesc"></div>
-    </section>
-
-    <div class="main-grid">
-      <!-- Cột trái: Nhập văn bản & Bảng chỉnh sửa trực tiếp kèm Pinyin -->
-      <div class="left-col">
-        <section class="card">
-          <div class="card-header">
-            <h2>1. Nhập văn bản nhanh (Dòng lẻ: Tiếng Việt / Dòng chẵn: Tiếng Trung)</h2>
-            <div class="toolbar-actions">
-              <label class="btn btn-outline btn-sm" for="txtFileInput">📂 Nhập .txt</label>
-              <input type="file" id="txtFileInput" accept=".txt" hidden />
-              <button type="button" class="btn btn-outline btn-sm" id="btnLoadSample">Chèn mẫu</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="btnClear">Xóa trắng</button>
-            </div>
+      <!-- Kịch bản đọc tương tác & Preset -->
+      <section class="card pipeline-card">
+        <div class="pipeline-header">
+          <div class="preset-row">
+            <label for="presetSelect" class="section-label">Kịch bản đọc mỗi câu:</label>
+            <select id="presetSelect" class="preset-select"></select>
           </div>
-
-          <textarea
-            id="dialogueInput"
-            rows="8"
-            placeholder="Gần đây tôi ngủ không ngon, sáng nào cũng dậy muộn, thật là thói quen xấu.&#10;最近我睡不好觉,每天早上都起得很晚,真是个坏习惯。&#10;Tôi dự định ngày kia xin nghỉ, hy vọng sếp phê duyệt đơn xin nghỉ.&#10;我打算后天请假,希望领导批准我的请假条。"
-          ></textarea>
-
-          <div id="warningsBox" class="warnings-box hidden"></div>
-        </section>
-
-        <!-- Bảng sửa trực tiếp & Pinyin tự động (Tính năng 1 & 7) -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2>Danh sách câu &amp; Phiên âm Pinyin (<span id="tableCount">0</span> câu)</h2>
-              <span class="hint-text">Bấm trực tiếp vào chữ Việt hoặc chữ Hán bên dưới để sửa nhanh tại chỗ</span>
-            </div>
-            <button type="button" class="btn btn-outline btn-sm" id="btnAddRow">+ Thêm 1 câu</button>
-          </div>
-
-          <div class="table-wrapper">
-            <table class="pairs-table">
-              <thead>
-                <tr>
-                  <th style="width: 46px;">#</th>
-                  <th style="width: 42%;">Tiếng Việt (Sửa trực tiếp)</th>
-                  <th>Tiếng Trung 汉字 &amp; Pinyin</th>
-                  <th style="width: 96px; text-align: right;">Nghe / Xóa</th>
-                </tr>
-              </thead>
-              <tbody id="pairsTableBody">
-                <tr>
-                  <td colspan="4" class="empty-cell">Chưa có dữ liệu. Hãy dán văn bản hoặc bấm "Chèn mẫu".</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      <!-- Cột phải: Cấu hình giọng, Dynamic Pause, Chuông/Số câu, Chia file, Xuất MP3+LRC -->
-      <div class="right-col">
-        <section class="card">
-          <h2>2. Giọng đọc &amp; Phối giọng Nam – Nữ</h2>
-
-          <div class="form-group">
-            <label for="viVoice">Giọng Tiếng Việt</label>
-            <div class="input-with-btn">
-              <select id="viVoice"></select>
-              <button type="button" class="btn btn-outline btn-sm" id="btnPreviewVi">Nghe thử</button>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="zhVoiceMode">Chế độ phối giọng Tiếng Trung</label>
-            <select id="zhVoiceMode">
-              <option value="single">1 giọng cố định</option>
-              <option value="alternate_sentence">Đổi giọng Nam / Nữ xen kẽ theo từng câu (Câu lẻ / Câu chẵn)</option>
-              <option value="alternate_speed">Phối 2 giọng theo tốc độ (Đọc chuẩn: Giọng 1 / Đọc chậm: Giọng 2)</option>
+          <div class="add-step-row">
+            <select id="addStepType" class="add-step-select">
+              <option value="vi">+ Tiếng Việt</option>
+              <option value="zh_normal">+ Trung (Bình thường)</option>
+              <option value="zh_slow">+ Trung (Chậm)</option>
+              <option value="zh_slower">+ Trung (Rất chậm)</option>
             </select>
+            <button type="button" class="btn btn-outline btn-xs" id="btnAddStep">Thêm bước</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btnResetSteps">Mặc định 6 bước</button>
           </div>
+        </div>
 
-          <div class="form-group">
-            <label for="zhVoice">Giọng Tiếng Trung 1 (Giọng chính)</label>
-            <select id="zhVoice"></select>
-            <div class="preview-strip">
-              <span>Nghe thử G1:</span>
-              <button type="button" class="btn btn-xs btn-outline" data-preview-zh="normal" data-vslot="1">Bình thường</button>
-              <button type="button" class="btn btn-xs btn-outline" data-preview-zh="slow" data-vslot="1">Chậm</button>
-              <button type="button" class="btn btn-xs btn-outline" data-preview-zh="slower" data-vslot="1">Rất chậm</button>
-            </div>
-          </div>
+        <div class="pipeline-flow" id="pipelineFlow"></div>
+        <div class="preset-desc" id="presetDesc"></div>
+      </section>
 
-          <div class="form-group hidden" id="zhVoice2Group">
-            <label for="zhVoice2">Giọng Tiếng Trung 2 (Giọng phối xen kẽ)</label>
-            <div class="input-with-btn">
-              <select id="zhVoice2"></select>
-              <button type="button" class="btn btn-outline btn-sm" id="btnPreviewZh2">Nghe thử G2</button>
-            </div>
-          </div>
-
-          <hr class="divider" />
-
-          <h2>3. Tốc độ, Nhịp nghỉ &amp; Tín hiệu chuyển câu</h2>
-
-          <div class="slider-group" style="margin-top: 10px;">
-            <div class="slider-label">
-              <span>Tốc độ Bình thường (Việt &amp; Trung)</span>
-              <strong id="valNormRate">+0%</strong>
-            </div>
-            <input type="range" id="normRate" min="-30" max="30" step="5" value="0" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-label">
-              <span>Tốc độ Tiếng Trung Chậm</span>
-              <strong id="valSlowRate">-25%</strong>
-            </div>
-            <input type="range" id="slowRate" min="-60" max="0" step="5" value="-25" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-label">
-              <span>Tốc độ Tiếng Trung Chậm hơn nữa</span>
-              <strong id="valSlowerRate">-45%</strong>
-            </div>
-            <input type="range" id="slowerRate" min="-75" max="-10" step="5" value="-45" />
-          </div>
-
-          <!-- Tín hiệu chuyển câu (Tính năng 2) -->
-          <div class="form-group">
-            <label for="introMode">Tín hiệu báo mở đầu mỗi câu (Khi nghe tắt màn hình)</label>
-            <div class="input-with-btn">
-              <select id="introMode">
-                <option value="none">Không dùng (Chỉ nghỉ giữa các câu)</option>
-                <option value="chime">Tiếng chuông nhẹ "Ting" báo sang câu mới</option>
-                <option value="voice_vi">Đọc số câu Tiếng Việt ("Câu 1", "Câu 2"...)</option>
-                <option value="chime_and_voice">Chuông "Ting" + Đọc "Câu 1", "Câu 2"... (Rõ nhất)</option>
-                <option value="voice_zh">Đọc số câu Tiếng Trung ("第1句", "第2句"...)</option>
-              </select>
-              <button type="button" class="btn btn-outline btn-sm" id="btnPreviewChime" title="Nghe thử tiếng chuông">🔔</button>
-            </div>
-          </div>
-
-          <!-- Khoảng nghỉ thông minh Dynamic Pause (Tính năng 3) -->
-          <div class="form-group">
-            <label for="pauseMode">Chế độ nghỉ giữa các lần đọc trong câu</label>
-            <select id="pauseMode">
-              <option value="fixed">Nghỉ cố định (Mặc định 3 giây)</option>
-              <option value="dynamic">Nghỉ thông minh theo độ dài câu (Shadowing — câu dài tự nghỉ lâu hơn)</option>
-            </select>
-          </div>
-
-          <div class="two-cols">
-            <div class="form-group">
-              <label for="stepPause" id="lblStepPauseInput">Nghỉ giữa các bước (giây)</label>
-              <input type="number" id="stepPause" min="0" max="20" step="0.5" value="3" />
-            </div>
-            <div class="form-group hidden" id="dynamicMultGroup">
-              <label for="dynamicMultiplier">Hệ số nhân độ dài câu (x)</label>
-              <input type="number" id="dynamicMultiplier" min="0.6" max="3.0" step="0.1" value="1.2" />
-            </div>
-            <div class="form-group" id="sentencePauseGroup">
-              <label for="sentencePause">Nghỉ chuyển câu (giây)</label>
-              <input type="number" id="sentencePause" min="0" max="30" step="0.5" value="5" />
-            </div>
-          </div>
-
-          <hr class="divider" />
-
-          <h2>4. Chia phần &amp; Xuất MP3 + Phụ đề LRC</h2>
-
-          <div class="two-cols">
-            <div class="form-group">
-              <label for="splitSize">Chia nhỏ file MP3</label>
-              <select id="splitSize">
-                <option value="0">Gộp 1 file MP3 duy nhất</option>
-                <option value="10">Chia 10 câu / phần</option>
-                <option value="20">Chia 20 câu / phần (Khuyên dùng)</option>
-                <option value="25">Chia 25 câu / phần</option>
-                <option value="50">Chia 50 câu / phần</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="filenameInput">Tên file / Tên bài học</label>
-              <input type="text" id="filenameInput" placeholder="VD: bai_1_giao_tiep" />
-            </div>
-          </div>
-
-          <label class="checkbox-row">
-            <input type="checkbox" id="exportLrc" checked />
-            <span>Xuất kèm phụ đề đồng bộ <strong>.LRC</strong> (Chữ Hán + Pinyin + Nghĩa Việt)</span>
-          </label>
-
-          <div class="generate-actions">
-            <button type="button" class="btn btn-primary btn-lg" id="btnGenerate">
-              🚀 Xuất MP3 &amp; Phụ đề LRC
-            </button>
-            <button type="button" class="btn btn-danger btn-lg hidden" id="btnCancel">
-              Hủy
-            </button>
-          </div>
-
-          <!-- Tiến trình -->
-          <div id="progressBox" class="progress-box hidden">
-            <div class="progress-top">
-              <span id="progressText">Đang khởi tạo...</span>
-              <strong id="progressPercent">0%</strong>
-            </div>
-            <div class="progress-bar-track">
-              <div class="progress-bar-fill" id="progressFill" style="width: 0%"></div>
-            </div>
-            <div class="progress-meta">
-              <span id="progressElapsed">0.0s</span>
-            </div>
-          </div>
-
-          <!-- Kết quả & Màn hình Karaoke đồng bộ trực tiếp -->
-          <div id="resultBox" class="result-box hidden">
-            <div class="result-header-row">
-              <div>
-                <div class="result-title" id="resultTitle">Đã tạo file thành công!</div>
-                <div class="result-stats" id="resultStats"></div>
+      <div class="main-grid">
+        <!-- Cột trái: Nhập văn bản & Bảng chỉnh sửa trực tiếp kèm Pinyin -->
+        <div class="left-col">
+          <section class="card">
+            <div class="card-header">
+              <h2>1. Nhập văn bản nhanh (Dòng lẻ: Tiếng Việt / Dòng chẵn: Tiếng Trung)</h2>
+              <div class="toolbar-actions">
+                <label class="btn btn-outline btn-sm" for="txtFileInput">📂 Nhập .txt</label>
+                <input type="file" id="txtFileInput" accept=".txt" hidden />
+                <button type="button" class="btn btn-outline btn-sm" id="btnLoadSample">Chèn mẫu</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnClear">Xóa trắng</button>
               </div>
-              <a id="btnDownloadZip" class="btn btn-primary btn-sm hidden" href="#" download>📦 Tải trọn bộ .ZIP</a>
             </div>
 
-            <!-- Màn hình Karaoke đồng bộ thời gian thực -->
-            <div class="karaoke-stage" id="karaokeStage">
-              <div class="karaoke-badge" id="karaokeStep">Sẵn sàng phát</div>
-              <div class="karaoke-zh" id="karaokeZh"> bấm Play ▶ bên dưới để nghe &amp; xem chữ chạy đồng bộ</div>
-              <div class="karaoke-py" id="karaokePy"></div>
-              <div class="karaoke-vi" id="karaokeVi"></div>
+            <textarea
+              id="dialogueInput"
+              rows="7"
+              placeholder="Gần đây tôi ngủ không ngon, sáng nào cũng dậy muộn, thật là thói quen xấu.&#10;最近我睡不好觉,每天早上都起得很晚,真是个坏习惯。&#10;Tôi dự định ngày kia xin nghỉ, hy vọng sếp phê duyệt đơn xin nghỉ.&#10;我打算后天请假,希望领导批准我的请假条。"
+            ></textarea>
+
+            <div id="warningsBox" class="warnings-box hidden"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2>Danh sách câu &amp; Phiên âm Pinyin (<span id="tableCount">0</span> câu)</h2>
+                <span class="hint-text">Bấm trực tiếp vào chữ Việt, chữ Hán hoặc Pinyin để sửa tại chỗ</span>
+              </div>
+              <div class="toolbar-actions">
+                <button type="button" class="btn btn-accent-soft btn-sm" id="btnSendToVocab" title="Chuyển danh sách này sang mục Ôn Từ Vựng để lật thẻ, trắc nghiệm, nghe viết">
+                  🎓 Tạo bộ Flashcard ôn tập
+                </button>
+                <button type="button" class="btn btn-outline btn-sm" id="btnAddRow">+ Thêm câu</button>
+              </div>
             </div>
 
-            <audio id="resultAudio" controls preload="metadata"></audio>
+            <div class="table-wrapper">
+              <table class="pairs-table">
+                <thead>
+                  <tr>
+                    <th style="width: 44px;">#</th>
+                    <th style="width: 42%;">Tiếng Việt</th>
+                    <th>Tiếng Trung 汉字 &amp; Pinyin</th>
+                    <th style="width: 102px; text-align: right;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="pairsTableBody">
+                  <tr>
+                    <td colspan="4" class="empty-cell">Chưa có dữ liệu. Hãy dán văn bản hoặc bấm "Chèn mẫu".</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
 
-            <!-- Danh sách các phần MP3 + LRC vừa xuất -->
-            <div id="partsList" class="parts-list"></div>
-            <div class="saved-path" id="savedPath"></div>
-          </div>
-        </section>
+        <!-- Cột phải: Cấu hình giọng, Dynamic Pause, Chuông/Số câu, Chia file, Xuất MP3+LRC -->
+        <div class="right-col">
+          <section class="card">
+            <h2>2. Giọng đọc AI &amp; Phối giọng Nam – Nữ</h2>
 
-        <section class="card" id="recentCard">
-          <h2>File MP3 &amp; LRC đã tạo gần đây</h2>
-          <div id="recentList" class="recent-list">
-            <div class="empty-cell">Chưa có file nào.</div>
-          </div>
-        </section>
+            <div class="form-group">
+              <label for="viVoice">Giọng Tiếng Việt</label>
+              <div class="input-with-btn">
+                <select id="viVoice"></select>
+                <button type="button" class="btn btn-outline btn-sm" id="btnPreviewVi">Nghe thử</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="zhVoiceMode">Chế độ phối giọng Tiếng Trung</label>
+              <select id="zhVoiceMode">
+                <option value="single">1 giọng cố định</option>
+                <option value="alternate_sentence">Đổi giọng Nam / Nữ xen kẽ theo từng câu</option>
+                <option value="alternate_speed">Phối 2 giọng theo tốc độ (Chuẩn: G1 / Chậm: G2)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="zhVoice">Giọng Tiếng Trung 1 (Cũng dùng cho mục Ôn Từ Vựng)</label>
+              <select id="zhVoice"></select>
+              <div class="preview-strip">
+                <span>Nghe thử G1:</span>
+                <button type="button" class="btn btn-xs btn-outline" data-preview-zh="normal">Bình thường</button>
+                <button type="button" class="btn btn-xs btn-outline" data-preview-zh="slow">Chậm</button>
+                <button type="button" class="btn btn-xs btn-outline" data-preview-zh="slower">Rất chậm</button>
+              </div>
+            </div>
+
+            <div class="form-group hidden" id="zhVoice2Group">
+              <label for="zhVoice2">Giọng Tiếng Trung 2 (Giọng phối xen kẽ)</label>
+              <div class="input-with-btn">
+                <select id="zhVoice2"></select>
+                <button type="button" class="btn btn-outline btn-sm" id="btnPreviewZh2">Nghe thử G2</button>
+              </div>
+            </div>
+
+            <hr class="divider" />
+
+            <h2>3. Tốc độ, Nhịp nghỉ &amp; Tín hiệu chuyển câu</h2>
+
+            <div class="slider-group" style="margin-top: 10px;">
+              <div class="slider-label">
+                <span>Tốc độ Bình thường (Việt &amp; Trung)</span>
+                <strong id="valNormRate">+0%</strong>
+              </div>
+              <input type="range" id="normRate" min="-30" max="30" step="5" value="0" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-label">
+                <span>Tốc độ Tiếng Trung Chậm</span>
+                <strong id="valSlowRate">-25%</strong>
+              </div>
+              <input type="range" id="slowRate" min="-60" max="0" step="5" value="-25" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-label">
+                <span>Tốc độ Tiếng Trung Chậm hơn nữa</span>
+                <strong id="valSlowerRate">-45%</strong>
+              </div>
+              <input type="range" id="slowerRate" min="-75" max="-10" step="5" value="-45" />
+            </div>
+
+            <div class="form-group">
+              <label for="introMode">Tín hiệu báo mở đầu mỗi câu</label>
+              <div class="input-with-btn">
+                <select id="introMode">
+                  <option value="none">Không dùng (Chỉ nghỉ giữa các câu)</option>
+                  <option value="chime">Tiếng chuông nhẹ "Ting" báo sang câu mới</option>
+                  <option value="voice_vi">Đọc số câu Tiếng Việt ("Câu 1", "Câu 2"...)</option>
+                  <option value="chime_and_voice">Chuông "Ting" + Đọc "Câu 1", "Câu 2"... (Rõ nhất)</option>
+                  <option value="voice_zh">Đọc số câu Tiếng Trung ("第1句", "第2句"...)</option>
+                </select>
+                <button type="button" class="btn btn-outline btn-sm" id="btnPreviewChime" title="Nghe thử tiếng chuông">🔔</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="pauseMode">Chế độ nghỉ giữa các lần đọc trong câu</label>
+              <select id="pauseMode">
+                <option value="fixed">Nghỉ cố định (Mặc định 3 giây)</option>
+                <option value="dynamic">Nghỉ thông minh theo độ dài câu (Shadowing)</option>
+              </select>
+            </div>
+
+            <div class="two-cols">
+              <div class="form-group">
+                <label for="stepPause" id="lblStepPauseInput">Nghỉ giữa các bước (giây)</label>
+                <input type="number" id="stepPause" min="0" max="20" step="0.5" value="3" />
+              </div>
+              <div class="form-group hidden" id="dynamicMultGroup">
+                <label for="dynamicMultiplier">Hệ số nhân độ dài câu (x)</label>
+                <input type="number" id="dynamicMultiplier" min="0.6" max="3.0" step="0.1" value="1.2" />
+              </div>
+              <div class="form-group">
+                <label for="sentencePause">Nghỉ chuyển câu (giây)</label>
+                <input type="number" id="sentencePause" min="0" max="30" step="0.5" value="5" />
+              </div>
+            </div>
+
+            <hr class="divider" />
+
+            <h2>4. Chia phần &amp; Xuất MP3 + Phụ đề LRC</h2>
+
+            <div class="two-cols">
+              <div class="form-group">
+                <label for="splitSize">Chia nhỏ file MP3</label>
+                <select id="splitSize">
+                  <option value="0">Gộp 1 file MP3 duy nhất</option>
+                  <option value="10">Chia 10 câu / phần</option>
+                  <option value="20">Chia 20 câu / phần (Khuyên dùng)</option>
+                  <option value="25">Chia 25 câu / phần</option>
+                  <option value="50">Chia 50 câu / phần</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="filenameInput">Tên file / Tên bài học</label>
+                <input type="text" id="filenameInput" placeholder="VD: bai_1_giao_tiep" />
+              </div>
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="exportLrc" checked />
+              <span>Xuất kèm phụ đề đồng bộ <strong>.LRC</strong> (Chữ Hán + Pinyin + Nghĩa Việt)</span>
+            </label>
+
+            <div class="generate-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btnGenerate">
+                🚀 Xuất MP3 &amp; Phụ đề LRC
+              </button>
+              <button type="button" class="btn btn-danger btn-lg hidden" id="btnCancel">
+                Hủy
+              </button>
+            </div>
+
+            <div id="progressBox" class="progress-box hidden">
+              <div class="progress-top">
+                <span id="progressText">Đang khởi tạo...</span>
+                <strong id="progressPercent">0%</strong>
+              </div>
+              <div class="progress-bar-track">
+                <div class="progress-bar-fill" id="progressFill" style="width: 0%"></div>
+              </div>
+              <div class="progress-meta">
+                <span id="progressElapsed">0.0s</span>
+              </div>
+            </div>
+
+            <div id="resultBox" class="result-box hidden">
+              <div class="result-header-row">
+                <div>
+                  <div class="result-title" id="resultTitle">Đã tạo file thành công!</div>
+                  <div class="result-stats" id="resultStats"></div>
+                </div>
+                <a id="btnDownloadZip" class="btn btn-primary btn-sm hidden" href="#" download>📦 Tải trọn bộ .ZIP</a>
+              </div>
+
+              <div class="karaoke-stage" id="karaokeStage">
+                <div class="karaoke-badge" id="karaokeStep">Sẵn sàng phát</div>
+                <div class="karaoke-zh hanzi-font" id="karaokeZh">Bấm Play ▶ bên dưới để nghe &amp; xem chữ chạy đồng bộ</div>
+                <div class="karaoke-py" id="karaokePy"></div>
+                <div class="karaoke-vi" id="karaokeVi"></div>
+              </div>
+
+              <audio id="resultAudio" controls preload="metadata"></audio>
+              <div id="partsList" class="parts-list"></div>
+              <div class="saved-path" id="savedPath"></div>
+            </div>
+          </section>
+
+          <section class="card" id="recentCard">
+            <h2>File MP3 &amp; LRC đã tạo gần đây</h2>
+            <div id="recentList" class="recent-list">
+              <div class="empty-cell">Chưa có file nào.</div>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   </div>
 
+  <!-- ===================================================================
+       KHÔNG GIAN 2: ÔN TẬP TỪ VỰNG & NGỮ PHÁP (HANZILET PRO)
+       =================================================================== -->
+  <div id="viewVocabStudio" class="workspace-view hidden">
+    <div class="vocab-layout">
+      <!-- SIDEBAR BỘ THẺ -->
+      <aside class="vocab-sidebar" id="vocabSidebar">
+        <div class="sidebar-top-actions">
+          <button type="button" class="btn btn-primary btn-sm" style="width:100%" id="btnNewDeck">
+            ➕ Tạo / Import bộ từ mới
+          </button>
+          <div style="display:flex; gap:6px; margin-top:6px;">
+            <button type="button" class="btn btn-outline btn-xs" style="flex:1" id="btnOpenMixModal">🎯 Trộn nhiều bài</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btnVocabSettings" title="Cài đặt học từ vựng">⚙️</button>
+          </div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-heading">Bộ thẻ thông minh &amp; SRS</div>
+          <div id="smartSetsList" class="set-list"></div>
+        </div>
+
+        <div class="sidebar-section sidebar-lessons">
+          <div class="sidebar-heading-row">
+            <span class="sidebar-heading">Danh sách học phần</span>
+            <input type="text" id="sidebarFilterInput" class="sidebar-filter" placeholder="Lọc bài..." />
+          </div>
+          <div id="lessonSetsList" class="set-list scrollable"></div>
+        </div>
+      </aside>
+
+      <!-- KHU VỰC HỌC CHÍNH -->
+      <main class="vocab-main">
+        <!-- HEADER HỌC PHẦN -->
+        <section class="card set-header-card">
+          <div class="set-header-top">
+            <div style="flex:1; min-width:260px;">
+              <div class="set-badge-row">
+                <span id="currentSetBadge" class="v-badge v-badge-primary">Bài giảng</span>
+                <span id="currentSetCountBadge" class="v-badge v-badge-muted">0 thuật ngữ</span>
+                <span id="currentSetDueBadge" class="v-badge v-badge-gold hidden">⏰ 0 cần ôn</span>
+              </div>
+              <h1 id="currentSetTitle" class="set-title">Bài 01</h1>
+              <p id="currentSetSummary" class="set-summary"></p>
+
+              <div class="set-action-strip">
+                <button type="button" class="btn btn-accent-soft btn-sm" id="btnPushSetToVoice" title="Đẩy toàn bộ từ vựng (hoặc câu ví dụ) của học phần này sang Phòng Thu để xuất file MP3 + LRC luyện nghe">
+                  🎙️ Xuất học phần này sang Phòng Thu MP3
+                </button>
+                <button type="button" class="btn btn-outline btn-sm" id="btnExportCsv" title="Tải danh sách từ vựng ra file CSV chuẩn Anki">
+                  📥 Xuất CSV
+                </button>
+                <button type="button" class="btn btn-outline btn-sm hidden" id="btnEditCustomSet">
+                  ✏️ Sửa bộ thẻ
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm hidden" id="btnDeleteCustomSet">
+                  🗑️ Xóa bộ thẻ
+                </button>
+              </div>
+            </div>
+
+            <div class="set-mastery-box">
+              <div class="mastery-counts">
+                <div class="m-item">
+                  <span class="m-num m-mastered" id="setMasteredNum">0</span>
+                  <span class="m-label">Đã thuộc</span>
+                </div>
+                <div class="m-item">
+                  <span class="m-num m-learning" id="setLearningNum">0</span>
+                  <span class="m-label">Đang học</span>
+                </div>
+                <div class="m-item">
+                  <span class="m-num m-due" id="setDueNum">0</span>
+                  <span class="m-label">Đến hạn</span>
+                </div>
+                <div class="m-item">
+                  <span class="m-num m-unseen" id="setUnseenNum">0</span>
+                  <span class="m-label">Chưa học</span>
+                </div>
+              </div>
+              <div class="mastery-bar-track">
+                <div id="setMasteredBar" class="mastery-bar-fill mastered" style="width: 0%"></div>
+                <div id="setLearningBar" class="mastery-bar-fill learning" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 7 CHẾ ĐỘ HỌC TẬP NÂNG CẤP -->
+          <nav class="mode-tabs" id="modeTabs">
+            <button type="button" class="mode-tab active" data-mode="flashcards">
+              <span>🗂️</span><span>Thẻ ghi nhớ</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="learn">
+              <span>🧠</span><span>Học thông minh</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="context">
+              <span>🧩</span><span>Ngữ cảnh &amp; Thanh điệu</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="dictation">
+              <span>🎧</span><span>Nghe viết AI</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="match">
+              <span>⚡</span><span>Ghép thẻ</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="test">
+              <span>📝</span><span>Kiểm tra</span>
+            </button>
+            <button type="button" class="mode-tab" data-mode="list">
+              <span>📖</span><span>Từ vựng &amp; Ngữ pháp</span>
+            </button>
+          </nav>
+        </section>
+
+        <!-- SÂN KHẤU HỌC TƯƠNG TÁC -->
+        <section id="studyStage" class="study-stage"></section>
+
+        <!-- DANH SÁCH TỪ BÊN DƯỚI -->
+        <section id="belowDeckSection" class="below-deck-section"></section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL 1: TRỘN NHIỀU BÀI HỌC -->
+  <div id="mixModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>🎯 Tạo bộ ôn tập trộn nhiều bài</h2>
+        <button type="button" id="closeMixModalBtn" class="icon-btn">✕</button>
+      </div>
+      <p class="modal-desc">Chọn các bài giảng / bộ chuyên ngành hoặc bộ tự tạo để gộp chung ôn tập:</p>
+      <div class="mix-quick-btns">
+        <button type="button" class="btn btn-xs btn-outline" data-range="1-5">Bài 01–05</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="6-10">Bài 06–10</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="11-15">Bài 11–15</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="16-20">Bài 16–20</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="21-25">Bài 21–25</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="26-30">Bài 26–30</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="vision">🏭 Tất cả Vision</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="custom">✨ Bộ tự tạo</button>
+        <button type="button" class="btn btn-xs btn-outline" data-range="all">Chọn hết</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-range="none">Bỏ chọn</button>
+      </div>
+      <div id="mixCheckboxes" class="mix-grid"></div>
+      <div class="modal-footer">
+        <span id="mixSelectedSummary" class="hint-text">Đã chọn: 0 bài (0 từ)</span>
+        <div style="display:flex; gap:8px;">
+          <button type="button" id="cancelMixBtn" class="btn btn-outline">Hủy</button>
+          <button type="button" id="applyMixBtn" class="btn btn-primary">Bắt đầu ôn tập</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: TẠO / SỬA / IMPORT BỘ TỪ VỰNG ĐỘNG -->
+  <div id="deckEditorModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2 id="deckEditorTitle">➕ Tạo / Import Bộ Từ Vựng Mới</h2>
+        <button type="button" id="closeDeckEditorBtn" class="icon-btn">✕</button>
+      </div>
+
+      <div class="two-cols">
+        <div class="form-group">
+          <label for="deckTitleInput">Tên bộ từ vựng *</label>
+          <input type="text" id="deckTitleInput" placeholder="VD: Hội thoại Xin nghỉ phép / Từ vựng HSK4 Bài 1" />
+        </div>
+        <div class="form-group">
+          <label for="deckSummaryInput">Mô tả ngắn</label>
+          <input type="text" id="deckSummaryInput" placeholder="VD: Từ vựng trọng tâm & mẫu câu giao tiếp" />
+        </div>
+      </div>
+
+      <div class="deck-import-panel">
+        <div class="card-header" style="margin-bottom:6px;">
+          <label style="font-size:0.84rem; font-weight:700;">⚡ Dán nhanh hàng loạt (CSV Anki, Excel Tab, "Chữ Hán | Nghĩa", hoặc cặp 2 dòng Việt/Trung)</label>
+          <div style="display:flex; gap:6px;">
+            <label class="btn btn-outline btn-xs" for="deckFileUpload">📂 Chọn file .csv / .txt</label>
+            <input type="file" id="deckFileUpload" accept=".csv,.tsv,.txt" hidden />
+            <button type="button" class="btn btn-primary btn-xs" id="btnParseImportDeck">Phân tích &amp; Tự gắn Pinyin ⬇</button>
+          </div>
+        </div>
+        <textarea
+          id="deckImportTextarea"
+          rows="4"
+          placeholder="Ví dụ cách 1:  请假 | xin nghỉ phép&#10;Ví dụ cách 2 (CSV):  故障,gùzhàng,sự cố,cố chướng,机器有故障。&#10;Ví dụ cách 3 (2 dòng): Dòng 1 Tiếng Việt, Dòng 2 Chữ Hán"
+        ></textarea>
+      </div>
+
+      <div class="card-header" style="margin-top:10px; margin-bottom:6px;">
+        <strong>Danh sách thẻ từ trong bộ (<span id="deckEditorCount">0</span> thẻ)</strong>
+        <button type="button" class="btn btn-outline btn-xs" id="btnDeckAddCard">+ Thêm 1 thẻ trống</button>
+      </div>
+
+      <div class="table-wrapper" style="max-height: 260px;">
+        <table class="pairs-table">
+          <thead>
+            <tr>
+              <th style="width:40px">#</th>
+              <th style="width:20%">Chữ Hán *</th>
+              <th style="width:22%">Pinyin (Tự sinh nếu trống)</th>
+              <th style="width:28%">Nghĩa Tiếng Việt *</th>
+              <th>Câu ví dụ / Hán Việt</th>
+              <th style="width:42px"></th>
+            </tr>
+          </thead>
+          <tbody id="deckEditorBody"></tbody>
+        </table>
+      </div>
+
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer; font-size:0.85rem; font-weight:600; color:var(--muted);">📐 Ghi chú Ngữ pháp đính kèm học phần (Markdown - tùy chọn)</summary>
+        <textarea id="deckGrammarInput" rows="3" style="margin-top:6px;" placeholder="### Cấu trúc ngữ pháp..."></textarea>
+      </details>
+
+      <div class="modal-footer">
+        <span class="hint-text">Pinyin có dấu sẽ được hệ thống tự động điền chuẩn xác cho các từ để trống.</span>
+        <div style="display:flex; gap:8px;">
+          <button type="button" id="cancelDeckEditorBtn" class="btn btn-outline">Hủy</button>
+          <button type="button" id="saveDeckEditorBtn" class="btn btn-primary">💾 Lưu bộ từ vựng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: THỨ TỰ NÉT VIẾT & TẬP TÔ CHỮ HÁN (HANZI STROKE ORDER) -->
+  <div id="strokeModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm" style="text-align:center;">
+      <div class="modal-header">
+        <h2 id="strokeModalTitle">🖌️ Thứ tự nét viết Chữ Hán</h2>
+        <button type="button" id="closeStrokeModalBtn" class="icon-btn">✕</button>
+      </div>
+      <div id="strokeCharTabs" class="stroke-char-tabs"></div>
+      <div class="stroke-canvas-box">
+        <div id="strokeTarget" class="stroke-target"></div>
+      </div>
+      <div id="strokeStatusText" class="hint-text" style="margin: 8px 0;">Bấm "Tập viết bằng chuột" để tô trực tiếp theo thứ tự nét</div>
+      <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline btn-sm" id="btnStrokeAnimate">▶️ Phát lại nét</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btnStrokeQuiz">✍️ Tập viết bằng chuột</button>
+        <button type="button" class="btn btn-outline btn-sm" id="btnStrokeSpeak">🔊 Phát âm AI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: CÀI ĐẶT ÔN TẬP TỪ VỰNG -->
+  <div id="vocabSettingsModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>⚙️ Cài đặt Ôn tập Từ vựng</h2>
+        <button type="button" id="closeVocabSettingsBtn" class="icon-btn">✕</button>
+      </div>
+      <div class="settings-list">
+        <label class="setting-row">
+          <span>🎙️ Dùng giọng AI Neural (Edge TTS) chất lượng cao</span>
+          <input type="checkbox" id="vSetUseNeuralTts" checked />
+        </label>
+        <label class="setting-row">
+          <span>🔊 Tự động phát âm khi lật thẻ / chuyển câu</span>
+          <input type="checkbox" id="vSetAutoSpeak" checked />
+        </label>
+        <label class="setting-row">
+          <span>⏰ Chấm điểm lặp lại ngắt quãng SRS (4 mức Anki trên thẻ)</span>
+          <input type="checkbox" id="vSetUseSrs" checked />
+        </label>
+        <label class="setting-row">
+          <span>⚡ Tự động qua câu ngay khi chọn đúng Trắc nghiệm</span>
+          <input type="checkbox" id="vSetAutoAdvanceMc" checked />
+        </label>
+        <label class="setting-row">
+          <span>🈯 Hiện Pinyin ở mặt trước thẻ Chữ Hán</span>
+          <input type="checkbox" id="vSetShowPinyinFront" />
+        </label>
+        <label class="setting-row">
+          <span>🏛️ Hiển thị âm Hán Việt</span>
+          <input type="checkbox" id="vSetShowHanViet" checked />
+        </label>
+        <hr class="divider" />
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span class="hint-text">Đặt lại tiến độ học tập:</span>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-outline btn-xs" id="btnResetCurrentSet">Đặt lại bài này</button>
+            <button type="button" class="btn btn-danger btn-xs" id="btnResetAllVocab">Xóa toàn bộ</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
   <audio id="previewAudio" hidden></audio>
+
+  <script src="/static/vocab-data.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/vocab-app.js"></script>
 </body>
 </html>

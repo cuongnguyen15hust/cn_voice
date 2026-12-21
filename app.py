@@ -25,12 +25,14 @@ from core.mp3_builder import (
     synthesize_clip_with_cache,
 )
 from core.parser import chinese_to_pinyin, normalize_pairs_payload, parse_dialogue_text
+from core.vocab_store import VocabStore, parse_vocab_import_text
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 OUTPUT_DIR = BASE_DIR / "output"
 CACHE_DIR = OUTPUT_DIR / ".cache"
 PROJECTS_DIR = BASE_DIR / "projects"
+VOCAB_STORE = VocabStore(PROJECTS_DIR)
 
 JOBS: Dict[str, Dict[str, Any]] = {}
 _LRC_LINE_RE = re.compile(r"^\[(\d+):(\d+(?:\.\d+)?)\](.*)$")
@@ -259,6 +261,54 @@ async def handle_delete_project(request: web.Request) -> web.Response:
     if proj_file.exists():
         proj_file.unlink(missing_ok=True)
     return web.json_response({"ok": True, "projects": list_saved_projects()})
+
+
+# --- Quản lý Kho Từ Vựng Động & Tiến Độ SRS (HanziLet Pro) ---
+
+
+async def handle_vocab_get_state(_request: web.Request) -> web.Response:
+    return web.json_response(
+        {
+            "custom_sets": VOCAB_STORE.load_custom_sets(),
+            "progress": VOCAB_STORE.load_progress(),
+        }
+    )
+
+
+async def handle_vocab_save_progress(request: web.Request) -> web.Response:
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "Dữ liệu tiến độ không hợp lệ."}, status=400)
+    VOCAB_STORE.save_progress(payload)
+    return web.json_response({"ok": True})
+
+
+async def handle_vocab_upsert_set(request: web.Request) -> web.Response:
+    payload = await request.json()
+    try:
+        saved = VOCAB_STORE.upsert_custom_set(payload)
+        return web.json_response(
+            {
+                "ok": True,
+                "set": saved,
+                "custom_sets": VOCAB_STORE.load_custom_sets(),
+            }
+        )
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+
+async def handle_vocab_delete_set(request: web.Request) -> web.Response:
+    set_id = request.match_info["set_id"].strip()
+    remaining = VOCAB_STORE.delete_custom_set(set_id)
+    return web.json_response({"ok": True, "custom_sets": remaining})
+
+
+async def handle_vocab_import_parse(request: web.Request) -> web.Response:
+    payload = await request.json()
+    raw_text = str(payload.get("text", ""))
+    cards = parse_vocab_import_text(raw_text)
+    return web.json_response({"count": len(cards), "cards": cards})
 
 
 # --- Tiến trình tạo MP3 / LRC / ZIP ---
@@ -502,6 +552,11 @@ def create_app() -> web.Application:
     app.router.add_post("/api/projects", handle_save_project)
     app.router.add_get("/api/projects/{project_id}", handle_get_project)
     app.router.add_delete("/api/projects/{project_id}", handle_delete_project)
+    app.router.add_get("/api/vocab/state", handle_vocab_get_state)
+    app.router.add_post("/api/vocab/progress", handle_vocab_save_progress)
+    app.router.add_post("/api/vocab/sets", handle_vocab_upsert_set)
+    app.router.add_delete("/api/vocab/sets/{set_id}", handle_vocab_delete_set)
+    app.router.add_post("/api/vocab/import-parse", handle_vocab_import_parse)
     app.router.add_post("/api/jobs", handle_create_job)
     app.router.add_get("/api/jobs/{job_id}", handle_get_job)
     app.router.add_post("/api/jobs/{job_id}/cancel", handle_cancel_job)
