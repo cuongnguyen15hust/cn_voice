@@ -3,6 +3,7 @@ aiohttp>=3.10.0
 pypinyin>=0.53.0
 gTTS>=2.5.0
 imageio-ffmpeg>=0.5.1
+Pillow>=10.0.0
 
 # Optional Local NVIDIA GPU Offline Engine (Python 3.12 + CUDA 12.8):
 # uv venv .venv_gpu --python 3.12

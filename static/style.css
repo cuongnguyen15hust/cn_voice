@@ -817,6 +817,14 @@ input[type="range"] { width: 100%; accent-color: var(--primary); }
 .karaoke-vi { font-size: 0.86rem; color: var(--text-sec); }
 
 .result-box audio { width: 100%; height: 38px; margin-bottom: 10px; }
+.result-video {
+  width: 100%;
+  border-radius: 10px;
+  background: #050816;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-strong);
+  aspect-ratio: 16 / 9;
+}
 .parts-list, .recent-list { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
 .part-item, .recent-item {
   display: flex;

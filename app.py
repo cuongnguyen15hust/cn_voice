@@ -12,6 +12,7 @@ import webbrowser
 from aiohttp import web
 
 from core.local_gpu_tts import LOCAL_GPU_MANAGER, LOCAL_VI_VOICES, LOCAL_ZH_VOICES
+from core.mp4_exporter import export_mp3_to_youtube_mp4
 from core.mp3_builder import (
     CBR_BITRATE_BPS,
     CHIME_MP3_PATH,
@@ -44,7 +45,7 @@ def sanitize_filename(name: str) -> str:
     cleaned = re.sub(r"\s+", "_", cleaned).strip("._")
     if not cleaned:
         cleaned = f"cn_voice_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    for ext in (".mp3", ".lrc", ".zip"):
+    for ext in (".mp3", ".mp4", ".lrc", ".zip"):
         if cleaned.lower().endswith(ext):
             cleaned = cleaned[: -len(ext)]
     return cleaned
@@ -74,6 +75,8 @@ def list_recent_outputs() -> List[Dict[str, Any]]:
         duration = round((size * 8.0) / CBR_BITRATE_BPS, 1)
         lrc_file = f.with_suffix(".lrc")
         has_lrc = lrc_file.exists()
+        mp4_file = f.with_suffix(".mp4")
+        has_mp4 = mp4_file.exists()
         items.append(
             {
                 "filename": f.name,
@@ -87,6 +90,11 @@ def list_recent_outputs() -> List[Dict[str, Any]]:
                 "lrc_filename": lrc_file.name if has_lrc else None,
                 "lrc_download_url": f"/api/files/{lrc_file.name}?download=1" if has_lrc else None,
                 "lrc_timeline_url": f"/api/lrc/{lrc_file.name}" if has_lrc else None,
+                "has_mp4": has_mp4,
+                "mp4_filename": mp4_file.name if has_mp4 else None,
+                "mp4_stream_url": f"/api/files/{mp4_file.name}" if has_mp4 else None,
+                "mp4_download_url": f"/api/files/{mp4_file.name}?download=1" if has_mp4 else None,
+                "mp4_bytes": mp4_file.stat().st_size if has_mp4 else 0,
             }
         )
     return items
@@ -147,6 +155,7 @@ async def handle_config(_request: web.Request) -> web.Response:
                 "intro_mode": "none",
                 "split_size": 0,
                 "export_lrc": True,
+                "mp4_mode": "none",
                 "steps": default_steps(),
             },
             "output_dir": str(OUTPUT_DIR),
@@ -359,6 +368,10 @@ async def handle_create_job(request: web.Request) -> web.Response:
     if req_engine not in ("local_gpu", "edge_online"):
         req_engine = "local_gpu" if gpu_ok else "edge_online"
 
+    mp4_mode = str(payload.get("mp4_mode", "none")).strip()
+    if mp4_mode not in ("none", "slides", "static"):
+        mp4_mode = "none"
+
     config = BuildConfig(
         tts_engine=req_engine,
         vi_voice=str(payload.get("vi_voice", "Trúc Ly" if req_engine == "local_gpu" else "vi-VN-HoaiMyNeural")),
@@ -376,6 +389,8 @@ async def handle_create_job(request: web.Request) -> web.Response:
         intro_mode=str(payload.get("intro_mode", "none")),
         split_size=max(0, min(500, int(payload.get("split_size", 0)))),
         export_lrc=bool(payload.get("export_lrc", True)),
+        mp4_mode=mp4_mode,
+        video_title=str(payload.get("video_title", "") or payload.get("filename", "")).strip(),
         steps=steps,
         concurrency=2,
     )
@@ -434,7 +449,9 @@ async def handle_create_job(request: web.Request) -> web.Response:
             for p in bundle["parts"]:
                 mp3_p: Path = p["mp3_path"]
                 lrc_p: Path | None = p["lrc_path"]
+                mp4_p: Path | None = p.get("mp4_path")
                 has_lrc = bool(lrc_p and lrc_p.exists())
+                has_mp4 = bool(mp4_p and mp4_p.exists())
                 parts_payload.append(
                     {
                         "filename": mp3_p.name,
@@ -444,6 +461,11 @@ async def handle_create_job(request: web.Request) -> web.Response:
                         "has_lrc": has_lrc,
                         "lrc_filename": lrc_p.name if has_lrc else None,
                         "lrc_download_url": f"/api/files/{lrc_p.name}?download=1" if has_lrc else None,
+                        "has_mp4": has_mp4,
+                        "mp4_filename": mp4_p.name if has_mp4 else None,
+                        "mp4_stream_url": f"/api/files/{mp4_p.name}" if has_mp4 else None,
+                        "mp4_download_url": f"/api/files/{mp4_p.name}?download=1" if has_mp4 else None,
+                        "mp4_bytes": p.get("mp4_bytes", 0),
                         "total_bytes": p["total_bytes"],
                         "duration_seconds": p["duration_seconds"],
                         "sentence_count": p["sentence_count"],
@@ -456,12 +478,17 @@ async def handle_create_job(request: web.Request) -> web.Response:
             zip_p: Path | None = bundle["zip_path"]
             has_zip = bool(zip_p and zip_p.exists())
 
+            suffix_tags = ["MP3"]
+            if config.export_lrc:
+                suffix_tags.append("LRC")
+            if config.mp4_mode != "none":
+                suffix_tags.append("MP4 YouTube")
+
             job_state["status"] = "completed"
             job_state["percent"] = 100
             job_state["message"] = (
                 f"Hoàn tất! Đã xuất {bundle['sentence_count']} câu "
-                f"({bundle['part_count']} phần MP3"
-                + (" + LRC)" if config.export_lrc else ")")
+                f"({bundle['part_count']} phần {' + '.join(suffix_tags)})"
             )
             job_state["result"] = {
                 "part_count": bundle["part_count"],
@@ -530,6 +557,49 @@ async def handle_cancel_job(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+async def handle_convert_mp4(request: web.Request) -> web.Response:
+    """Chuyển đổi nhanh một file .mp3 đã có sẵn trong output/ sang video .mp4 chuẩn YouTube."""
+    payload = await request.json()
+    filename = Path(str(payload.get("filename", ""))).name
+    mp3_path = OUTPUT_DIR / filename
+    if not mp3_path.exists() or mp3_path.suffix.lower() != ".mp3":
+        return web.json_response({"error": "Không tìm thấy file MP3 gốc để chuyển đổi."}, status=404)
+
+    mode = str(payload.get("mode", "slides")).strip()
+    if mode not in ("slides", "static"):
+        mode = "slides"
+
+    title = str(payload.get("title", "")).strip() or mp3_path.stem.replace("_", " ")
+    duration_sec = round((mp3_path.stat().st_size * 8.0) / CBR_BITRATE_BPS, 2)
+    out_mp4 = mp3_path.with_suffix(".mp4")
+
+    try:
+        await asyncio.to_thread(
+            export_mp3_to_youtube_mp4,
+            mp3_path,
+            out_mp4,
+            title,
+            duration_sec,
+            0,
+            mode,
+            None,
+            None,
+        )
+        return web.json_response(
+            {
+                "ok": True,
+                "mp4_filename": out_mp4.name,
+                "mp4_full_path": str(out_mp4),
+                "mp4_stream_url": f"/api/files/{out_mp4.name}",
+                "mp4_download_url": f"/api/files/{out_mp4.name}?download=1",
+                "mp4_bytes": out_mp4.stat().st_size,
+                "recent_files": list_recent_outputs(),
+            }
+        )
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=500)
+
+
 async def handle_get_lrc_timeline(request: web.Request) -> web.Response:
     filename = Path(request.match_info["filename"]).name
     lrc_path = OUTPUT_DIR / filename
@@ -575,6 +645,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/jobs", handle_create_job)
     app.router.add_get("/api/jobs/{job_id}", handle_get_job)
     app.router.add_post("/api/jobs/{job_id}/cancel", handle_cancel_job)
+    app.router.add_post("/api/convert-mp4", handle_convert_mp4)
     app.router.add_get("/api/lrc/{filename}", handle_get_lrc_timeline)
     app.router.add_get("/api/files/{filename}", handle_serve_file)
     return app

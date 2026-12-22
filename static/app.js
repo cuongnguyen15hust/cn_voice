@@ -62,6 +62,7 @@ const els = {
   sentencePause: document.getElementById("sentencePause"),
   splitSize: document.getElementById("splitSize"),
   filenameInput: document.getElementById("filenameInput"),
+  mp4Mode: document.getElementById("mp4Mode"),
   exportLrc: document.getElementById("exportLrc"),
   btnLoadSample: document.getElementById("btnLoadSample"),
   btnClear: document.getElementById("btnClear"),
@@ -82,6 +83,8 @@ const els = {
   karaokeZh: document.getElementById("karaokeZh"),
   karaokePy: document.getElementById("karaokePy"),
   karaokeVi: document.getElementById("karaokeVi"),
+  karaokeStage: document.getElementById("karaokeStage"),
+  resultVideo: document.getElementById("resultVideo"),
   resultAudio: document.getElementById("resultAudio"),
   partsList: document.getElementById("partsList"),
   savedPath: document.getElementById("savedPath"),
@@ -184,6 +187,7 @@ function gatherSettings() {
     dynamic_multiplier: Number(els.dynamicMultiplier.value),
     sentence_pause_sec: Number(els.sentencePause.value),
     split_size: Number(els.splitSize.value),
+    mp4_mode: els.mp4Mode ? els.mp4Mode.value : "slides",
     export_lrc: els.exportLrc.checked,
     filename: els.filenameInput.value,
     preset_id: els.presetSelect.value,
@@ -211,6 +215,7 @@ function applySettings(s) {
   if (s.dynamic_multiplier !== undefined) els.dynamicMultiplier.value = s.dynamic_multiplier;
   if (s.sentence_pause_sec !== undefined) els.sentencePause.value = s.sentence_pause_sec;
   if (s.split_size !== undefined) els.splitSize.value = String(s.split_size);
+  if (s.mp4_mode && els.mp4Mode) els.mp4Mode.value = s.mp4_mode;
   if (s.export_lrc !== undefined) els.exportLrc.checked = Boolean(s.export_lrc);
   if (s.filename !== undefined) els.filenameInput.value = s.filename;
   if (Array.isArray(s.steps) && s.steps.length) {
@@ -255,6 +260,13 @@ function syncVisibilityAndLabels() {
   const isDynamic = els.pauseMode.value === "dynamic";
   els.dynamicMultGroup.classList.toggle("hidden", !isDynamic);
   els.lblStepPauseInput.textContent = isDynamic ? "Nghỉ tối thiểu (giây)" : "Nghỉ giữa các bước (giây)";
+
+  if (els.btnGenerate && els.mp4Mode) {
+    els.btnGenerate.textContent =
+      els.mp4Mode.value !== "none"
+        ? "🚀 Xuất MP3 + Video .MP4 (YouTube)"
+        : "🚀 Xuất MP3 & Phụ đề LRC";
+  }
 
   renderPipeline();
 }
@@ -697,17 +709,40 @@ function renderPartsList(activeIdx) {
       (p, idx) => `
       <div class="part-item ${idx === activeIdx ? "active" : ""}">
         <div>
-          <strong>${escapeHtml(p.filename)}</strong>
-          <div class="recent-item-meta">Câu ${p.start_index}–${p.end_index} • ${fmtDuration(p.duration_seconds)} • ${fmtBytes(p.total_bytes)}</div>
+          <strong>${escapeHtml(p.has_mp4 ? p.mp4_filename : p.filename)}</strong>
+          <div class="recent-item-meta">Câu ${p.start_index}–${p.end_index} • ${fmtDuration(p.duration_seconds)} • MP3: ${fmtBytes(p.total_bytes)}${p.has_mp4 ? ` • MP4: ${fmtBytes(p.mp4_bytes)}` : ""}</div>
         </div>
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-xs btn-outline" onclick="loadPartIntoPlayer(${idx}, true)">▶ Phát</button>
-          <a class="btn btn-xs btn-primary" href="${escapeHtml(p.download_url)}" download>MP3</a>
+          <button type="button" class="btn btn-xs btn-outline" onclick="loadPartIntoPlayer(${idx}, true)">▶ Xem/Nghe</button>
+          ${p.has_mp4 ? `<a class="btn btn-xs btn-primary" href="${escapeHtml(p.mp4_download_url)}" download>🎬 Tải MP4</a>` : `<button type="button" class="btn btn-xs btn-outline" onclick="convertExistingToMp4('${escapeHtml(p.filename)}', this)">🎬 Tạo MP4</button>`}
+          <a class="btn btn-xs btn-outline" href="${escapeHtml(p.download_url)}" download>MP3</a>
           ${p.has_lrc ? `<a class="btn btn-xs btn-success" href="${escapeHtml(p.lrc_download_url)}" download>LRC</a>` : ""}
         </div>
       </div>`
     )
     .join("");
+}
+
+function showVideoModePlayer(mp4StreamUrl, autoPlay) {
+  if (!els.resultVideo) return;
+  els.resultAudio.pause();
+  els.resultAudio.classList.add("hidden");
+  els.karaokeStage?.classList.add("hidden");
+  els.resultVideo.classList.remove("hidden");
+  els.resultVideo.src = `${mp4StreamUrl}?t=${Date.now()}`;
+  if (autoPlay) els.resultVideo.play().catch(() => {});
+}
+
+function showAudioModePlayer(mp3StreamUrl, autoPlay) {
+  if (els.resultVideo) {
+    els.resultVideo.pause();
+    els.resultVideo.classList.add("hidden");
+  }
+  els.resultAudio.classList.remove("hidden");
+  els.karaokeStage?.classList.remove("hidden");
+  els.resultAudio.src = `${mp3StreamUrl}?t=${Date.now()}`;
+  updateKaraokeAtTime(0);
+  if (autoPlay) els.resultAudio.play().catch(() => {});
 }
 
 window.loadPartIntoPlayer = function (idx, autoPlay) {
@@ -716,10 +751,10 @@ window.loadPartIntoPlayer = function (idx, autoPlay) {
   if (!p) return;
   renderPartsList(idx);
   activeTimeline = p.timeline || [];
-  els.resultAudio.src = `${p.stream_url}?t=${Date.now()}`;
-  updateKaraokeAtTime(0);
-  if (autoPlay) {
-    els.resultAudio.play().catch(() => {});
+  if (p.has_mp4 && p.mp4_stream_url) {
+    showVideoModePlayer(p.mp4_stream_url, autoPlay);
+  } else {
+    showAudioModePlayer(p.stream_url, autoPlay);
   }
 };
 
@@ -763,10 +798,10 @@ els.resultAudio.addEventListener("seeked", () => {
   updateKaraokeAtTime(els.resultAudio.currentTime);
 });
 
-// --- Danh sách file gần đây ---
+// --- Danh sách file gần đây & Chuyển đổi nhanh MP3 -> MP4 YouTube ---
 function renderRecentFiles(files) {
   if (!files.length) {
-    els.recentList.innerHTML = `<div class="empty-cell">Chưa có file MP3 nào được tạo.</div>`;
+    els.recentList.innerHTML = `<div class="empty-cell">Chưa có file nào được tạo.</div>`;
     return;
   }
   window._recentFiles = files;
@@ -776,17 +811,70 @@ function renderRecentFiles(files) {
       <div class="recent-item">
         <div>
           <div class="recent-item-title">${escapeHtml(f.filename)}</div>
-          <div class="recent-item-meta">${fmtDuration(f.duration_seconds)} • ${fmtBytes(f.total_bytes)} • ${escapeHtml(f.created_at)}</div>
+          <div class="recent-item-meta">${fmtDuration(f.duration_seconds)} • MP3: ${fmtBytes(f.total_bytes)}${f.has_mp4 ? ` • MP4: ${fmtBytes(f.mp4_bytes)}` : ""} • ${escapeHtml(f.created_at)}</div>
         </div>
-        <div style="display:flex; gap:5px;">
+        <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+          ${
+            f.has_mp4
+              ? `<button type="button" class="btn btn-xs btn-outline" onclick="playRecentVideoByIndex(${idx})">📺 Xem</button>
+                 <a class="btn btn-xs btn-primary" href="${escapeHtml(f.mp4_download_url)}" download>🎬 MP4</a>`
+              : `<button type="button" class="btn btn-xs btn-outline" title="Chuyển file MP3 này thành video MP4 1080p để đăng YouTube" onclick="convertExistingToMp4('${escapeHtml(f.filename)}', this)">🎬 Tạo MP4</button>`
+          }
           <button type="button" class="btn btn-xs btn-outline" onclick="playRecentByIndex(${idx})">▶ Nghe</button>
-          <a class="btn btn-xs btn-primary" href="${escapeHtml(f.download_url)}" download>MP3</a>
+          <a class="btn btn-xs btn-outline" href="${escapeHtml(f.download_url)}" download>MP3</a>
           ${f.has_lrc ? `<a class="btn btn-xs btn-success" href="${escapeHtml(f.lrc_download_url)}" download>LRC</a>` : ""}
         </div>
       </div>`
     )
     .join("");
 }
+
+window.convertExistingToMp4 = async function (mp3Filename, btnEl) {
+  const mode = els.mp4Mode && els.mp4Mode.value !== "none" ? els.mp4Mode.value : "slides";
+  const origTxt = btnEl ? btnEl.textContent : "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "⏳ Đang dựng MP4...";
+  }
+  try {
+    const res = await fetch("/api/convert-mp4", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: mp3Filename,
+        mode,
+        title: els.filenameInput.value.trim() || mp3Filename.replace(/\.mp3$/i, "").replace(/_/g, " "),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Không thể tạo file MP4.");
+    renderRecentFiles(data.recent_files || []);
+
+    els.resultBox.classList.remove("hidden");
+    els.resultTitle.textContent = `Đã xuất Video YouTube: ${data.mp4_filename}`;
+    els.resultStats.textContent = `Độ phân giải: Full HD 1080p • Dung lượng MP4: ${fmtBytes(data.mp4_bytes)}`;
+    els.savedPath.textContent = `Đã lưu trực tiếp tại: ${data.mp4_full_path}`;
+    showVideoModePlayer(data.mp4_stream_url, true);
+  } catch (err) {
+    alert(`Lỗi xuất MP4: ${err.message}`);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origTxt;
+    }
+  }
+};
+
+window.playRecentVideoByIndex = function (idx) {
+  const f = (window._recentFiles || [])[idx];
+  if (!f || !f.has_mp4) return;
+  els.resultBox.classList.remove("hidden");
+  els.btnDownloadZip.classList.add("hidden");
+  els.resultTitle.textContent = f.mp4_filename;
+  els.resultStats.textContent = `Full HD 1080p • Thời lượng: ${fmtDuration(f.duration_seconds)} • Dung lượng: ${fmtBytes(f.mp4_bytes)}`;
+  els.partsList.innerHTML = `<div class="part-item active"><div><strong>${escapeHtml(f.mp4_filename)}</strong></div><a class="btn btn-xs btn-primary" href="${escapeHtml(f.mp4_download_url)}" download>🎬 Tải Video .MP4</a></div>`;
+  els.savedPath.textContent = `Đã lưu tại: ${f.full_path.replace(/\.mp3$/i, ".mp4")}`;
+  showVideoModePlayer(f.mp4_stream_url, true);
+};
 
 window.playRecentByIndex = async function (idx) {
   const f = (window._recentFiles || [])[idx];
@@ -806,9 +894,7 @@ window.playRecentByIndex = async function (idx) {
       activeTimeline = d.timeline || [];
     } catch (_e) {}
   }
-  els.resultAudio.src = f.stream_url;
-  updateKaraokeAtTime(0);
-  els.resultAudio.play().catch(() => {});
+  showAudioModePlayer(f.stream_url, true);
 };
 
 // --- Sự kiện ---
@@ -887,9 +973,11 @@ els.ttsEngine?.addEventListener("change", () => {
   els.dynamicMultiplier,
   els.sentencePause,
   els.splitSize,
+  els.mp4Mode,
   els.exportLrc,
   els.filenameInput,
 ].forEach((el) => {
+  if (!el) return;
   el.addEventListener("input", () => {
     syncVisibilityAndLabels();
     saveDraft();

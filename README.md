@@ -18,6 +18,7 @@ Bộ công cụ học tiếng Trung **2-trong-1** chạy local trên trình duy�
     - **Tiếng Trung:** **Kokoro-82M Mandarin** (8 giọng Nam/Nữ Phổ thông, điều chỉnh tốc độ đọc chậm trực tiếp từ mô hình).
   - **☁️ Online Cloud:** Microsoft Edge Neural TTS kết hợp tự động dự phòng sang Google TTS khi IP bị giới hạn tốc độ.
 - **Chia nhỏ file & Màn hình Karaoke `.LRC`:** Gộp 1 file hoặc tự chia `10 / 20 / 25 / 50 câu mỗi phần`, xuất kèm lời `.lrc` đồng bộ từng phần trăm giây và gói `.ZIP`.
+- **🎬 Xuất Video `.MP4` Full HD `1080p` đăng trực tiếp lên YouTube:** Hỗ trợ xuất kèm video `.mp4` (`1920x1080`, `H.264 yuv420p` + `AAC 48kHz` chuẩn YouTube) ở 2 chế độ: **Chạy thẻ Chữ Hán + Pinyin + Nghĩa Việt đồng bộ từng bước đọc** hoặc **Màn hình bìa tĩnh siêu nhẹ**, đồng thời cho phép bấm 1 nút chuyển đổi bất kỳ file `.mp3` cũ nào ra `.mp4`.
 
 ---
 

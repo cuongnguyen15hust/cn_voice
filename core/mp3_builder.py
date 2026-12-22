@@ -21,6 +21,7 @@ from core.local_gpu_tts import (
     map_to_local_zh_voice,
     rate_str_to_speed,
 )
+from core.mp4_exporter import export_mp3_to_youtube_mp4
 from core.parser import DialoguePair, contains_cjk
 
 # Chuẩn MPEG-2 Layer III do Edge TTS xuất ra (audio-24khz-48kbitrate-mono-mp3):
@@ -132,6 +133,8 @@ class BuildConfig:
     intro_mode: str = "none"       # "none" | "chime" | "voice_vi" | "chime_and_voice" | "voice_zh"
     split_size: int = 0            # 0 = Gộp 1 file; >0 = Số câu tối đa mỗi phần (VD: 20, 25)
     export_lrc: bool = True
+    mp4_mode: str = "none"         # "none" | "slides" | "static"
+    video_title: str = ""
     steps: List[Dict[str, Any]] = field(default_factory=default_steps)
     concurrency: int = 2
 
@@ -964,6 +967,28 @@ async def build_lesson_bundle(
         files_to_zip.append(mp3_path)
         if lrc_path and lrc_path.exists():
             files_to_zip.append(lrc_path)
+
+        mp4_path: Optional[Path] = None
+        if config.mp4_mode in ("slides", "static"):
+            mp4_path = output_dir / f"{part_stem}.mp4"
+            base_vtitle = (config.video_title or base_stem).replace("_", " ").strip()
+            display_title = f"{base_vtitle} (Phần {idx}/{len(chunks)})" if is_multi else base_vtitle
+            await asyncio.to_thread(
+                export_mp3_to_youtube_mp4,
+                mp3_path,
+                mp4_path,
+                display_title,
+                p_res["duration_seconds"],
+                len(chunk_pairs),
+                config.mp4_mode,
+                p_res["timeline"],
+                (lambda msg: on_progress(total_clips, total_clips, len(pairs), msg)) if on_progress else None,
+            )
+            if mp4_path.exists():
+                files_to_zip.append(mp4_path)
+
+        p_res["mp4_path"] = mp4_path
+        p_res["mp4_bytes"] = mp4_path.stat().st_size if (mp4_path and mp4_path.exists()) else 0
         parts_info.append(p_res)
 
     zip_path: Optional[Path] = None

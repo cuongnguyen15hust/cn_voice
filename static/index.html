@@ -296,13 +296,13 @@
 
             <hr class="divider" />
 
-            <h2>4. Chia phần &amp; Xuất MP3 + Phụ đề LRC</h2>
+            <h2>4. Chia phần &amp; Xuất MP3 / Video MP4 (YouTube)</h2>
 
             <div class="two-cols">
               <div class="form-group">
-                <label for="splitSize">Chia nhỏ file MP3</label>
+                <label for="splitSize">Chia nhỏ file</label>
                 <select id="splitSize">
-                  <option value="0">Gộp 1 file MP3 duy nhất</option>
+                  <option value="0">Gộp 1 file duy nhất</option>
                   <option value="10">Chia 10 câu / phần</option>
                   <option value="20">Chia 20 câu / phần (Khuyên dùng)</option>
                   <option value="25">Chia 25 câu / phần</option>
@@ -310,9 +310,18 @@
                 </select>
               </div>
               <div class="form-group">
-                <label for="filenameInput">Tên file / Tên bài học</label>
-                <input type="text" id="filenameInput" placeholder="VD: bai_1_giao_tiep" />
+                <label for="filenameInput">Tên file / Tiêu đề Video</label>
+                <input type="text" id="filenameInput" placeholder="VD: 100 Câu Tiếng Trung Giao Tiếp" />
               </div>
+            </div>
+
+            <div class="form-group">
+              <label for="mp4Mode">🎬 Xuất kèm Video .MP4 đăng YouTube (Full HD 1080p)</label>
+              <select id="mp4Mode">
+                <option value="slides">🎬 Xuất MP4 YouTube — Chạy thẻ Chữ Hán + Pinyin + Nghĩa Việt theo câu</option>
+                <option value="static">🖼️ Xuất MP4 YouTube — Màn hình bìa tĩnh tối giản (Siêu nhanh, nhẹ MB)</option>
+                <option value="none">Chỉ xuất Audio .MP3 (Không tạo MP4)</option>
+              </select>
             </div>
 
             <label class="checkbox-row">
@@ -322,7 +331,7 @@
 
             <div class="generate-actions">
               <button type="button" class="btn btn-primary btn-lg" id="btnGenerate">
-                🚀 Xuất MP3 &amp; Phụ đề LRC
+                🚀 Xuất MP3 + Video .MP4 (YouTube)
               </button>
               <button type="button" class="btn btn-danger btn-lg hidden" id="btnCancel">
                 Hủy
@@ -351,6 +360,8 @@
                 <a id="btnDownloadZip" class="btn btn-primary btn-sm hidden" href="#" download>📦 Tải trọn bộ .ZIP</a>
               </div>
 
+              <video id="resultVideo" class="result-video hidden" controls preload="metadata"></video>
+
               <div class="karaoke-stage" id="karaokeStage">
                 <div class="karaoke-badge" id="karaokeStep">Sẵn sàng phát</div>
                 <div class="karaoke-zh hanzi-font" id="karaokeZh">Bấm Play ▶ bên dưới để nghe &amp; xem chữ chạy đồng bộ</div>
@@ -365,7 +376,7 @@
           </section>
 
           <section class="card" id="recentCard">
-            <h2>File MP3 &amp; LRC đã tạo gần đây</h2>
+            <h2>File MP3 / MP4 đã tạo gần đây</h2>
             <div id="recentList" class="recent-list">
               <div class="empty-cell">Chưa có file nào.</div>
             </div>
