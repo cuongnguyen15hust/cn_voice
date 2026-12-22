@@ -2,13 +2,18 @@ import asyncio
 from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
+import random
+import re
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import zipfile
 
 import aiohttp
 import edge_tts
+from edge_tts.drm import DRM
+from edge_tts.exceptions import ConnectionClosedBeforeAudio, IncompleteAudio, NoAudioReceived
 
-from core.parser import DialoguePair
+from core.parser import DialoguePair, contains_cjk
 
 # Chuẩn MPEG-2 Layer III do Edge TTS xuất ra (audio-24khz-48kbitrate-mono-mp3):
 # - Sample rate: 24,000 Hz | Bitrate: 48,000 bps (CBR) | Mono
@@ -119,7 +124,7 @@ class BuildConfig:
     split_size: int = 0            # 0 = Gộp 1 file; >0 = Số câu tối đa mỗi phần (VD: 20, 25)
     export_lrc: bool = True
     steps: List[Dict[str, Any]] = field(default_factory=default_steps)
-    concurrency: int = 5
+    concurrency: int = 2
 
 
 def format_rate(rate_percent: int) -> str:
@@ -186,16 +191,19 @@ def resolve_zh_voice(config: BuildConfig, sentence_index: int, step_type: str) -
 
 
 def resolve_step_spec(pair: DialoguePair, step_type: str, config: BuildConfig) -> Tuple[str, str, str]:
-    """Trả về (voice, rate_str, text) cho một bước đọc của cặp câu."""
+    """Trả về (voice, rate_str, text) cho một bước đọc của cặp câu (có tự bảo vệ lệch ngôn ngữ)."""
+    zh_primary = resolve_zh_voice(config, pair.index, "zh_normal")
     if step_type == "vi":
-        return (config.vi_voice, format_rate(config.vi_rate), pair.vi)
+        safe_v = pick_safe_voice(config.vi_voice, pair.vi, config.vi_voice, zh_primary)
+        return (safe_v, format_rate(config.vi_rate), pair.vi)
     zh_v = resolve_zh_voice(config, pair.index, step_type)
+    safe_zh = pick_safe_voice(zh_v, pair.zh, config.vi_voice, zh_v)
     if step_type == "zh_normal":
-        return (zh_v, format_rate(config.zh_normal_rate), pair.zh)
+        return (safe_zh, format_rate(config.zh_normal_rate), pair.zh)
     if step_type == "zh_slow":
-        return (zh_v, format_rate(config.zh_slow_rate), pair.zh)
+        return (safe_zh, format_rate(config.zh_slow_rate), pair.zh)
     if step_type == "zh_slower":
-        return (zh_v, format_rate(config.zh_slower_rate), pair.zh)
+        return (safe_zh, format_rate(config.zh_slower_rate), pair.zh)
     raise ValueError(f"Loại bước đọc không hợp lệ: {step_type}")
 
 
@@ -208,30 +216,168 @@ def resolve_intro_voice_spec(pair: DialoguePair, config: BuildConfig) -> Optiona
     return None
 
 
+_LATIN_ALNUM_RE = re.compile(r"[A-Za-zÀ-ỹ0-9]")
+_SPEAKABLE_RE = re.compile(r"[A-Za-zÀ-ỹ0-9\u4e00-\u9fff]")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\ufeff]")
+
+
+def sanitize_tts_text(text: str) -> str:
+    """Loại bỏ ký tự điều khiển ẩn, zero-width BOM và khoảng trắng thừa gây lỗi TTS."""
+    cleaned = _CTRL_CHARS_RE.sub("", text or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def has_speakable_content(text: str) -> bool:
+    return bool(_SPEAKABLE_RE.search(text or ""))
+
+
+def pick_safe_voice(voice: str, text: str, fallback_vi: str, fallback_zh: str) -> str:
+    """
+    Bảo vệ trường hợp văn bản dài bị lệch dòng:
+    - Nếu đang chọn giọng Tiếng Việt nhưng nội dung chỉ toàn chữ Hán (không có chữ cái Latin/số),
+      tự chuyển sang giọng Tiếng Trung để tránh lỗi 1006 từ máy chủ Microsoft.
+    - Ngược lại, nếu giọng Tiếng Trung gặp dòng hoàn toàn không có chữ Hán hay số mà chỉ có chữ Việt,
+      tự chuyển sang giọng Tiếng Việt.
+    """
+    has_cjk = contains_cjk(text)
+    has_latin = bool(_LATIN_ALNUM_RE.search(text))
+    if voice.startswith("vi-") and has_cjk and not has_latin:
+        return fallback_zh
+    if voice.startswith("zh-") and not has_cjk and has_latin:
+        return fallback_vi
+    return voice
+
+
+def alternate_backup_voice(voice: str) -> str:
+    """Đổi sang giọng dự phòng cùng ngôn ngữ nếu node giọng chính trên server Microsoft gặp sự cố tạm thời."""
+    if voice.startswith("vi-"):
+        return "vi-VN-NamMinhNeural" if "HoaiMy" in voice else "vi-VN-HoaiMyNeural"
+    if voice.startswith("zh-TW"):
+        return "zh-TW-YunJheNeural" if "HsiaoChen" in voice else "zh-TW-HsiaoChenNeural"
+    return "zh-CN-YunxiNeural" if "Xiaoxiao" in voice else "zh-CN-XiaoxiaoNeural"
+
+
+def get_clip_cache_path(cache_dir: Path, voice: str, rate_str: str, text: str) -> Path:
+    cache_key = hashlib.sha256(f"v1|{voice}|{rate_str}|{text}".encode("utf-8")).hexdigest()
+    return cache_dir / f"{cache_key}.mp3"
+
+
+class _EdgeRateCoordinator:
+    """
+    Điều phối nhịp gọi (Smart Pacing) và tạm nghỉ toàn cục (Global Cooldown)
+    cho các file dài hàng trăm câu để tránh lỗi close code 1006 / rate-limit.
+    """
+
+    def __init__(self, base_interval_sec: float = 0.28) -> None:
+        self.min_interval = base_interval_sec
+        self._pace_lock = asyncio.Lock()
+        self._last_dispatch_ts = 0.0
+        self._dispatched_count = 0
+        self._cooldown_until = 0.0
+        self._cooldown_lock = asyncio.Lock()
+
+    async def wait_turn(
+        self,
+        cancel_event: Optional[asyncio.Event] = None,
+        on_wait_msg: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        # 1. Nếu đang trong thời gian xả hạn mức (Global Cooldown), tất cả worker cùng chờ
+        while True:
+            if cancel_event and cancel_event.is_set():
+                raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+            remain = self._cooldown_until - time.monotonic()
+            if remain <= 0:
+                break
+            if on_wait_msg:
+                on_wait_msg(
+                    f"⏳ Máy chủ Microsoft đang giới hạn tốc độ, tự động nghỉ {int(remain) + 1}s rồi chạy tiếp..."
+                )
+            await asyncio.sleep(min(1.0, remain))
+
+        # 2. Giãn nhịp đều đặn giữa từng lần mở kết nối WebSocket
+        async with self._pace_lock:
+            if cancel_event and cancel_event.is_set():
+                raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+            # Kiểm tra lại cooldown nếu một worker khác vừa kích hoạt
+            remain = self._cooldown_until - time.monotonic()
+            if remain > 0:
+                await asyncio.sleep(remain)
+
+            now = time.monotonic()
+            jitter = random.uniform(0.04, 0.14)
+            wait_sec = (self._last_dispatch_ts + self.min_interval + jitter) - now
+
+            # Cứ mỗi 45 lượt tải mới liên tiếp trong bài dài, nghỉ nhẹ 1.6s để tránh bị đánh dấu burst
+            if self._dispatched_count > 0 and self._dispatched_count % 45 == 0:
+                wait_sec = max(wait_sec, 1.6)
+
+            if wait_sec > 0:
+                await asyncio.sleep(wait_sec)
+
+            self._last_dispatch_ts = time.monotonic()
+            self._dispatched_count += 1
+
+    async def trigger_cooldown(self, attempt: int) -> float:
+        """Kích hoạt tạm nghỉ chung cho toàn bộ hàng đợi và tăng nhẹ độ giãn nhịp."""
+        cooldown_schedule = [6.0, 12.0, 20.0, 30.0, 40.0]
+        wait_dur = cooldown_schedule[min(attempt - 1, len(cooldown_schedule) - 1)]
+        async with self._cooldown_lock:
+            target = time.monotonic() + wait_dur
+            if target > self._cooldown_until:
+                self._cooldown_until = target
+            # Tự động nới nhịp gọi thêm một chút cho phần còn lại của bài dài
+            self.min_interval = min(0.75, self.min_interval + 0.08)
+        return wait_dur
+
+
 async def synthesize_clip_with_cache(
     text: str,
     voice: str,
     rate_str: str,
     cache_dir: Path,
     connector: Optional[aiohttp.BaseConnector] = None,
-    max_retries: int = 4,
+    coordinator: Optional[_EdgeRateCoordinator] = None,
+    cancel_event: Optional[asyncio.Event] = None,
+    on_status_msg: Optional[Callable[[str], None]] = None,
+    sentence_idx: int = 0,
+    max_retries: int = 6,
 ) -> bytes:
-    cache_key = hashlib.sha256(f"v1|{voice}|{rate_str}|{text}".encode("utf-8")).hexdigest()
-    cache_file = cache_dir / f"{cache_key}.mp3"
+    cleaned_text = sanitize_tts_text(text)
+    if not cleaned_text or not has_speakable_content(cleaned_text):
+        # Dòng chỉ có dấu câu / ký tự không phát âm được -> trả về khoảng lặng ngắn an toàn
+        return make_silence_bytes(0.4)
 
+    # Giữ tương thích key cache cũ với text gốc nếu đã tải từ trước
+    orig_cache_file = get_clip_cache_path(cache_dir, voice, rate_str, text)
+    if orig_cache_file.exists() and orig_cache_file.stat().st_size >= FRAME_SIZE_BYTES:
+        return orig_cache_file.read_bytes()
+
+    cache_file = get_clip_cache_path(cache_dir, voice, rate_str, cleaned_text)
     if cache_file.exists() and cache_file.stat().st_size >= FRAME_SIZE_BYTES:
         return cache_file.read_bytes()
 
     last_err: Optional[Exception] = None
     for attempt in range(1, max_retries + 1):
+        if cancel_event and cancel_event.is_set():
+            raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+
+        if coordinator is not None:
+            await coordinator.wait_turn(cancel_event=cancel_event, on_wait_msg=on_status_msg)
+
+        # Ở lần thử cuối (lần 5-6), nếu node giọng chính trên server Microsoft bị lỗi cục bộ,
+        # thử chuyển sang giọng dự phòng cùng ngôn ngữ để cứu câu đó không làm gãy cả file dài.
+        active_voice = voice if attempt <= 4 else alternate_backup_voice(voice)
+
         try:
             comm = edge_tts.Communicate(
-                text=text,
-                voice=voice,
+                text=cleaned_text,
+                voice=active_voice,
                 rate=rate_str,
-                connector=connector,
-                connect_timeout=8,
-                receive_timeout=15,
+                connector=connector if attempt == 1 else None,
+                connect_timeout=10,
+                receive_timeout=25,
+                max_retries=0,  # Để bộ điều phối toàn cục quản lý retry & cooldown đồng bộ
             )
             buf = bytearray()
             async for chunk in comm.stream():
@@ -239,20 +385,46 @@ async def synthesize_clip_with_cache(
                     buf.extend(chunk["data"])
             cleaned = strip_id3_if_present(bytes(buf))
             if len(cleaned) < FRAME_SIZE_BYTES:
-                raise RuntimeError(f"Dữ liệu audio trả về quá ngắn cho câu: {text[:30]}")
+                raise RuntimeError(f"Dữ liệu audio trả về quá ngắn cho câu: {cleaned_text[:30]}")
             cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp_file = cache_dir / f"{cache_key}.tmp"
+            tmp_file = cache_dir / f"{cache_file.stem}.{random.randint(1000, 9999)}.tmp"
             tmp_file.write_bytes(cleaned)
             tmp_file.replace(cache_file)
             return cleaned
         except asyncio.CancelledError:
             raise
+        except aiohttp.ClientResponseError as exc:
+            last_err = exc
+            if exc.status == 403:
+                try:
+                    DRM.handle_client_response_error(exc)
+                except Exception:
+                    pass
+            if attempt < max_retries:
+                if coordinator is not None and exc.status in (403, 429, 502, 503):
+                    await coordinator.trigger_cooldown(attempt)
+                else:
+                    await asyncio.sleep(1.5 * attempt)
+        except (ConnectionClosedBeforeAudio, IncompleteAudio, NoAudioReceived) as exc:
+            last_err = exc
+            if attempt < max_retries:
+                if coordinator is not None:
+                    wait_s = await coordinator.trigger_cooldown(attempt)
+                    if on_status_msg:
+                        on_status_msg(
+                            f"⏳ Máy chủ giọng đọc bận (mã 1006 ở câu #{sentence_idx}), tự chờ {int(wait_s)}s rồi thử lại ({attempt}/{max_retries})..."
+                        )
+                else:
+                    await asyncio.sleep(2.5 * attempt)
         except Exception as exc:
             last_err = exc
             if attempt < max_retries:
-                await asyncio.sleep(0.8 * (2 ** (attempt - 1)))
+                await asyncio.sleep(1.5 * attempt)
 
-    raise RuntimeError(f"Lỗi gọi Edge TTS sau {max_retries} lần thử ({voice}, {rate_str}): {last_err}")
+    preview_txt = cleaned_text[:45] + ("..." if len(cleaned_text) > 45 else "")
+    raise RuntimeError(
+        f"Lỗi gọi Edge TTS ở câu #{sentence_idx} (\"{preview_txt}\") sau {max_retries} lần thử ({voice}, {rate_str}): {last_err}"
+    )
 
 
 ProgressCallback = Callable[[int, int, int, str], None]
@@ -445,35 +617,76 @@ async def build_lesson_bundle(
     total_clips = len(unique_specs)
     completed_clips = 0
     clip_results: Dict[Tuple[str, str, str], bytes] = {}
-    sem = asyncio.Semaphore(max(1, min(config.concurrency, 10)))
-    connector = aiohttp.TCPConnector(limit=12, ttl_dns_cache=300)
 
-    async def worker(voice: str, rate_str: str, txt: str, sentence_idx: int) -> None:
-        nonlocal completed_clips
-        async with sem:
-            if cancel_event and cancel_event.is_set():
-                raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
-            audio_bytes = await synthesize_clip_with_cache(
-                text=txt,
-                voice=voice,
-                rate_str=rate_str,
-                cache_dir=cache_dir,
-                connector=connector,
-            )
-            clip_results[(voice, rate_str, txt)] = audio_bytes
+    # Bước 1: Quét nhanh bộ nhớ đệm (Cache Pre-Sweep) không tốn kết nối mạng hay nhịp chờ
+    uncached_specs: List[Tuple[str, str, str, int]] = []
+    for voice, rate_str, txt, s_idx in unique_specs:
+        cleaned_txt = sanitize_tts_text(txt)
+        if not cleaned_txt or not has_speakable_content(cleaned_txt):
+            clip_results[(voice, rate_str, txt)] = make_silence_bytes(0.4)
             completed_clips += 1
-            if on_progress:
-                on_progress(
-                    completed_clips,
-                    total_clips,
-                    sentence_idx,
-                    f"Đang tạo giọng đọc câu #{sentence_idx}/{len(pairs)} ({completed_clips}/{total_clips} đoạn âm thanh)",
-                )
+            continue
 
-    try:
+        orig_cf = get_clip_cache_path(cache_dir, voice, rate_str, txt)
+        clean_cf = get_clip_cache_path(cache_dir, voice, rate_str, cleaned_txt)
+        if orig_cf.exists() and orig_cf.stat().st_size >= FRAME_SIZE_BYTES:
+            clip_results[(voice, rate_str, txt)] = orig_cf.read_bytes()
+            completed_clips += 1
+        elif clean_cf.exists() and clean_cf.stat().st_size >= FRAME_SIZE_BYTES:
+            clip_results[(voice, rate_str, txt)] = clean_cf.read_bytes()
+            completed_clips += 1
+        else:
+            uncached_specs.append((voice, rate_str, txt, s_idx))
+
+    if completed_clips > 0 and on_progress:
+        on_progress(
+            completed_clips,
+            total_clips,
+            pairs[0].index,
+            f"Đã nạp sẵn {completed_clips}/{total_clips} đoạn âm thanh từ bộ nhớ đệm...",
+        )
+
+    # Bước 2: Chỉ tải qua mạng các đoạn chưa có trong cache, với Smart Pacing & Global Cooldown
+    if uncached_specs:
+        safe_concurrency = max(1, min(config.concurrency, 3))
+        base_pace = 0.34 if len(uncached_specs) >= 120 else 0.24
+        coordinator = _EdgeRateCoordinator(base_interval_sec=base_pace)
+        sem = asyncio.Semaphore(safe_concurrency)
+
+        async def worker(voice: str, rate_str: str, txt: str, sentence_idx: int) -> None:
+            nonlocal completed_clips
+            async with sem:
+                if cancel_event and cancel_event.is_set():
+                    raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+
+                def report_wait(wait_msg: str) -> None:
+                    if on_progress:
+                        on_progress(completed_clips, total_clips, sentence_idx, wait_msg)
+
+                audio_bytes = await synthesize_clip_with_cache(
+                    text=txt,
+                    voice=voice,
+                    rate_str=rate_str,
+                    cache_dir=cache_dir,
+                    connector=None,
+                    coordinator=coordinator,
+                    cancel_event=cancel_event,
+                    on_status_msg=report_wait,
+                    sentence_idx=sentence_idx,
+                )
+                clip_results[(voice, rate_str, txt)] = audio_bytes
+                completed_clips += 1
+                if on_progress:
+                    on_progress(
+                        completed_clips,
+                        total_clips,
+                        sentence_idx,
+                        f"Đang tạo giọng đọc câu #{sentence_idx}/{len(pairs)} ({completed_clips}/{total_clips} đoạn âm thanh)",
+                    )
+
         tasks = [
             asyncio.create_task(worker(v, r, t, s_idx))
-            for (v, r, t, s_idx) in unique_specs
+            for (v, r, t, s_idx) in uncached_specs
         ]
         try:
             await asyncio.gather(*tasks)
@@ -483,8 +696,6 @@ async def build_lesson_bundle(
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-    finally:
-        await connector.close()
 
     if cancel_event and cancel_event.is_set():
         raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")

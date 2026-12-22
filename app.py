@@ -362,7 +362,7 @@ async def handle_create_job(request: web.Request) -> web.Response:
         split_size=max(0, min(500, int(payload.get("split_size", 0)))),
         export_lrc=bool(payload.get("export_lrc", True)),
         steps=steps,
-        concurrency=5,
+        concurrency=2,
     )
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
