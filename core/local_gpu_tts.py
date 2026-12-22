@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 from typing import Callable, Dict, List, Optional, Tuple
@@ -85,6 +86,98 @@ def rate_str_to_speed(rate_str: str) -> float:
     except ValueError:
         pct = 0
     return max(0.42, min(1.75, 1.0 + (pct / 100.0)))
+
+
+_ZH_SPEAKABLE_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+_ZH_CLAUSE_SPLIT_RE = re.compile(r"([^，、；：。！？]+(?:[，、；：。！？]+[”’》）」】\"')]*|$))")
+_ZH_PUNCT_PAUSE_SEC: Dict[str, float] = {
+    "、": 0.22,
+    "，": 0.35,
+    "；": 0.42,
+    "：": 0.40,
+    "。": 0.52,
+    "！": 0.52,
+    "？": 0.52,
+}
+
+
+def normalize_zh_punctuation(text: str) -> str:
+    """
+    Chuẩn hóa dấu câu gõ bằng bàn phím Latin (',', ';', '?', '!') trong câu Tiếng Trung
+    sang dấu câu全角 (full-width) chuẩn Hán ngữ, đồng thời giữ nguyên dấu phẩy/chấm trong số (1,999 / 3.5).
+    """
+    s = (text or "").strip()
+    if not s:
+        return s
+    s = re.sub(r"(?<!\d),(?!\d)", "，", s)
+    s = re.sub(r"(?<=[\u4e00-\u9fff])\.(?!\d)", "。", s)
+    s = s.replace(";", "；").replace("?", "？").replace("!", "！")
+    s = re.sub(r"(?<!\d):(?!\d)", "：", s)
+    return s
+
+
+def split_zh_clauses_with_pauses(text: str) -> List[Tuple[str, float]]:
+    """
+    Tách câu Tiếng Trung thành các vế theo dấu phẩy/chấm phẩy/chấm câu để khắc phục việc
+    Kokoro-82M mặc định chỉ dừng ~50ms ở dấu phẩy (nghe bị dính liền mạch).
+    """
+    norm = normalize_zh_punctuation(text)
+    raw_clauses: List[Tuple[str, float]] = []
+    for m in _ZH_CLAUSE_SPLIT_RE.finditer(norm):
+        seg = m.group(0).strip()
+        if not seg or not _ZH_SPEAKABLE_RE.search(seg):
+            continue
+        # Tìm dấu câu chính nằm ở cuối vế (trước dấu đóng ngoặc/ngoặc kép nếu có)
+        core_end = seg.rstrip("”’》）」】\"') ")
+        last_punct = core_end[-1] if core_end else ""
+        pause_sec = _ZH_PUNCT_PAUSE_SEC.get(last_punct, 0.34)
+        raw_clauses.append((seg, pause_sec))
+    return raw_clauses
+
+
+def _trim_clause_edges(
+    wav: np.ndarray,
+    sr: int = 24000,
+    trim_start: bool = True,
+    trim_end: bool = True,
+    thresh: float = 0.012,
+) -> np.ndarray:
+    """
+    Cắt gọn khoảng lặng đệm thừa (~0.55s) ở đầu/cuối mỗi vế Kokoro, giữ lại 25ms mở âm +
+    45ms ngân cuối âm tiết kèm đường cong fade-in/fade-out cosine 12ms mượt mà, không gây tiếng 'click'.
+    """
+    if len(wav) == 0:
+        return wav
+    win = int(sr * 0.01)  # cửa sổ 10ms
+    n_wins = len(wav) // win
+    if n_wins < 4:
+        return wav
+
+    frames = wav[: n_wins * win].reshape(n_wins, win)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    active = np.where(rms >= thresh)[0]
+    if len(active) == 0:
+        return wav[: int(sr * 0.12)]
+
+    start_idx = 0
+    end_idx = len(wav)
+    if trim_start:
+        pad_head = int(sr * 0.025)
+        start_idx = max(0, int(active[0] * win) - pad_head)
+    if trim_end:
+        pad_tail = int(sr * 0.045)
+        end_idx = min(len(wav), int((active[-1] + 1) * win) + pad_tail)
+
+    clipped = wav[start_idx:end_idx].copy()
+    fade_len = min(int(sr * 0.012), len(clipped) // 4)
+    if fade_len > 1:
+        if trim_start:
+            ramp_in = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_len, dtype=np.float32)))
+            clipped[:fade_len] *= ramp_in
+        if trim_end:
+            ramp_out = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_len, dtype=np.float32)))
+            clipped[-fade_len:] *= ramp_out
+    return clipped
 
 
 def _get_ffmpeg_exe() -> str:
@@ -256,14 +349,50 @@ class LocalGpuTtsManager:
 
         zh_pipe = self._ensure_kokoro_zh(on_status)
         zh_voice = map_to_local_zh_voice(voice)
-        chunks: List[np.ndarray] = []
+        clauses = split_zh_clauses_with_pauses(text)
+
+        if len(clauses) <= 1:
+            norm_text = normalize_zh_punctuation(text)
+            chunks: List[np.ndarray] = []
+            with self._lock:
+                for _gs, _ps, audio in zh_pipe(norm_text, voice=zh_voice, speed=speed):
+                    if audio is not None and len(audio) > 0:
+                        chunks.append(np.asarray(audio, dtype=np.float32))
+            if not chunks:
+                raise RuntimeError(f"Kokoro không sinh được âm thanh cho câu: {text[:40]}")
+            full_wav = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+            return pcm_to_cbr_mp3_bytes(full_wav, sample_rate=24000, atempo=1.0)
+
+        # Nhiều vế câu (có dấu phẩy, chấm phẩy, liệt kê...): đọc từng vế & chèn nhịp ngắt hơi tự nhiên
+        sr = 24000
+        pause_scale = min(1.45, max(0.85, (1.0 / max(0.45, speed)) ** 0.5))
+        assembled: List[np.ndarray] = []
+
         with self._lock:
-            for _gs, _ps, audio in zh_pipe(text, voice=zh_voice, speed=speed):
-                if audio is not None and len(audio) > 0:
-                    chunks.append(np.asarray(audio, dtype=np.float32))
-        if not chunks:
+            for idx, (clause_txt, base_pause_sec) in enumerate(clauses):
+                is_first = idx == 0
+                is_last = idx == len(clauses) - 1
+                sub_chunks: List[np.ndarray] = []
+                for _gs, _ps, audio in zh_pipe(clause_txt, voice=zh_voice, speed=speed):
+                    if audio is not None and len(audio) > 0:
+                        sub_chunks.append(np.asarray(audio, dtype=np.float32))
+                if not sub_chunks:
+                    continue
+                c_wav = np.concatenate(sub_chunks) if len(sub_chunks) > 1 else sub_chunks[0]
+                c_wav = _trim_clause_edges(
+                    c_wav,
+                    sr=sr,
+                    trim_start=not is_first,
+                    trim_end=not is_last,
+                )
+                assembled.append(c_wav)
+                if not is_last:
+                    gap_samples = int(sr * base_pause_sec * pause_scale)
+                    assembled.append(np.zeros(gap_samples, dtype=np.float32))
+
+        if not assembled:
             raise RuntimeError(f"Kokoro không sinh được âm thanh cho câu: {text[:40]}")
-        full_wav = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+        full_wav = np.concatenate(assembled) if len(assembled) > 1 else assembled[0]
         return pcm_to_cbr_mp3_bytes(full_wav, sample_rate=24000, atempo=1.0)
 
     def synthesize_vi_batch_mp3(

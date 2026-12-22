@@ -19,6 +19,7 @@ from core.local_gpu_tts import (
     LOCAL_ZH_VOICES,
     map_to_local_vi_voice,
     map_to_local_zh_voice,
+    normalize_zh_punctuation,
     rate_str_to_speed,
 )
 from core.mp4_exporter import export_mp3_to_youtube_mp4
@@ -346,6 +347,14 @@ def _save_to_cache_atomic(cache_dir: Path, cache_file: Path, data: bytes) -> Non
     tmp_file.replace(cache_file)
 
 
+def _local_cache_tag(voice: str, is_zh: bool) -> str:
+    """
+    Dùng tiền tố cache 'local_zh_v2:' cho Tiếng Trung để tự động làm mới các clip cũ
+    chưa có nhịp ngắt hơi dấu phẩy, đồng thời giữ nguyên cache 'local:' của Tiếng Việt.
+    """
+    return f"local_zh_v2:{voice}" if is_zh else f"local:{voice}"
+
+
 async def synthesize_single_any_engine(
     text: str,
     voice: str,
@@ -361,8 +370,10 @@ async def synthesize_single_any_engine(
     use_local = tts_engine == "local_gpu" or not voice.startswith(("vi-", "zh-"))
     if use_local and LOCAL_GPU_MANAGER.get_gpu_status()["available"]:
         is_zh = is_chinese_voice_id(voice) or (contains_cjk(cleaned_text) and not bool(_LATIN_ALNUM_RE.search(cleaned_text)))
+        if is_zh:
+            cleaned_text = normalize_zh_punctuation(cleaned_text)
         eff_voice = map_to_local_zh_voice(voice) if is_zh else map_to_local_vi_voice(voice)
-        cf = get_clip_cache_path(cache_dir, f"local:{eff_voice}", rate_str, cleaned_text)
+        cf = get_clip_cache_path(cache_dir, _local_cache_tag(eff_voice, is_zh), rate_str, cleaned_text)
         if cf.exists() and cf.stat().st_size >= FRAME_SIZE_BYTES:
             return cf.read_bytes()
         mp3_bytes = await asyncio.to_thread(
@@ -474,10 +485,15 @@ async def synthesize_clip_with_cache(
         # Dòng chỉ có dấu câu / ký tự không phát âm được -> trả về khoảng lặng ngắn an toàn
         return make_silence_bytes(0.4)
 
-    # Giữ tương thích key cache cũ với text gốc nếu đã tải từ trước
-    orig_cache_file = get_clip_cache_path(cache_dir, voice, rate_str, text)
-    if orig_cache_file.exists() and orig_cache_file.stat().st_size >= FRAME_SIZE_BYTES:
-        return orig_cache_file.read_bytes()
+    is_zh_online = is_chinese_voice_id(voice)
+    if is_zh_online:
+        cleaned_text = normalize_zh_punctuation(cleaned_text)
+
+    if not is_zh_online:
+        # Giữ tương thích key cache cũ với text gốc cho Tiếng Việt nếu đã tải từ trước
+        orig_cache_file = get_clip_cache_path(cache_dir, voice, rate_str, text)
+        if orig_cache_file.exists() and orig_cache_file.stat().st_size >= FRAME_SIZE_BYTES:
+            return orig_cache_file.read_bytes()
 
     cache_file = get_clip_cache_path(cache_dir, voice, rate_str, cleaned_text)
     if cache_file.exists() and cache_file.stat().st_size >= FRAME_SIZE_BYTES:
@@ -770,10 +786,14 @@ async def build_lesson_bundle(
             completed_clips += 1
             continue
 
-        cache_voice_tag = f"local:{voice}" if use_local_gpu else voice
+        is_zh_v = is_chinese_voice_id(voice)
+        if is_zh_v:
+            cleaned_txt = normalize_zh_punctuation(cleaned_txt)
+
+        cache_voice_tag = _local_cache_tag(voice, is_zh_v) if use_local_gpu else voice
         orig_cf = get_clip_cache_path(cache_dir, cache_voice_tag, rate_str, txt)
         clean_cf = get_clip_cache_path(cache_dir, cache_voice_tag, rate_str, cleaned_txt)
-        if orig_cf.exists() and orig_cf.stat().st_size >= FRAME_SIZE_BYTES:
+        if not is_zh_v and orig_cf.exists() and orig_cf.stat().st_size >= FRAME_SIZE_BYTES:
             clip_results[(voice, rate_str, txt)] = orig_cf.read_bytes()
             completed_clips += 1
         elif clean_cf.exists() and clean_cf.stat().st_size >= FRAME_SIZE_BYTES:
@@ -842,11 +862,11 @@ async def build_lesson_bundle(
                         f"🖥️ [GPU VieNeu-TTS] Đã xong câu #{last_s_idx} ({completed_clips}/{total_clips} đoạn)",
                     )
 
-        # 2) Tổng hợp Tiếng Trung trên GPU bằng Kokoro-82M
+        # 2) Tổng hợp Tiếng Trung trên GPU bằng Kokoro-82M (có ngắt hơi tự nhiên ở dấu phẩy)
         for v_zh, r_zh, orig_txt, s_idx in zh_items:
             if cancel_event and cancel_event.is_set():
                 raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
-            clean_t = sanitize_tts_text(orig_txt)
+            clean_t = normalize_zh_punctuation(sanitize_tts_text(orig_txt))
             if on_progress:
                 on_progress(
                     completed_clips,
@@ -862,7 +882,7 @@ async def build_lesson_bundle(
                 True,
                 (lambda msg: on_progress(completed_clips, total_clips, s_idx, msg)) if on_progress else None,
             )
-            cf = get_clip_cache_path(cache_dir, f"local:{v_zh}", r_zh, clean_t)
+            cf = get_clip_cache_path(cache_dir, _local_cache_tag(v_zh, True), r_zh, clean_t)
             _save_to_cache_atomic(cache_dir, cf, mp3_b)
             clip_results[(v_zh, r_zh, orig_txt)] = mp3_b
             completed_clips += 1
