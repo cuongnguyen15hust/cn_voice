@@ -22,6 +22,10 @@ const INTRO_LABELS = {
 
 const els = {
   dialogueInput: document.getElementById("dialogueInput"),
+  rawInputCard: document.getElementById("rawInputCard"),
+  rawInputBody: document.getElementById("rawInputBody"),
+  btnToggleRawInput: document.getElementById("btnToggleRawInput"),
+  pairFilterInput: document.getElementById("pairFilterInput"),
   pairCountBadge: document.getElementById("pairCountBadge"),
   tableCount: document.getElementById("tableCount"),
   pairsTableBody: document.getElementById("pairsTableBody"),
@@ -64,6 +68,7 @@ const els = {
   filenameInput: document.getElementById("filenameInput"),
   mp4Mode: document.getElementById("mp4Mode"),
   exportLrc: document.getElementById("exportLrc"),
+  estDurationBadge: document.getElementById("estDurationBadge"),
   btnLoadSample: document.getElementById("btnLoadSample"),
   btnClear: document.getElementById("btnClear"),
   txtFileInput: document.getElementById("txtFileInput"),
@@ -79,6 +84,11 @@ const els = {
   resultTitle: document.getElementById("resultTitle"),
   resultStats: document.getElementById("resultStats"),
   btnDownloadZip: document.getElementById("btnDownloadZip"),
+  playerModeSwitch: document.getElementById("playerModeSwitch"),
+  btnModeVideo: document.getElementById("btnModeVideo"),
+  btnModeAudio: document.getElementById("btnModeAudio"),
+  btnCopyYtTimestamps: document.getElementById("btnCopyYtTimestamps"),
+  btnCloseResult: document.getElementById("btnCloseResult"),
   karaokeStep: document.getElementById("karaokeStep"),
   karaokeZh: document.getElementById("karaokeZh"),
   karaokePy: document.getElementById("karaokePy"),
@@ -89,6 +99,7 @@ const els = {
   partsList: document.getElementById("partsList"),
   savedPath: document.getElementById("savedPath"),
   recentList: document.getElementById("recentList"),
+  recentCountBadge: document.getElementById("recentCountBadge"),
   previewAudio: document.getElementById("previewAudio"),
 };
 
@@ -106,6 +117,65 @@ let activeTimeline = [];
 let activeJobId = null;
 let parseDebounce = null;
 let currentProjectId = "";
+let currentTheaterUrls = { mp4: "", mp3: "" };
+
+function fmtYtTimestamp(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function updateEstimatedDuration() {
+  if (!els.estDurationBadge) return;
+  if (!currentPairs.length || !currentSteps.length) {
+    els.estDurationBadge.textContent = "⏱️ ~0 phút";
+    return;
+  }
+  const normFactor = 1 / Math.max(0.35, 1 + (Number(els.normRate.value) || 0) / 100);
+  const slowFactor = 1 / Math.max(0.25, 1 + (Number(els.slowRate.value) || 0) / 100);
+  const slowerFactor = 1 / Math.max(0.22, 1 + (Number(els.slowerRate.value) || 0) / 100);
+  const isDynamic = els.pauseMode.value === "dynamic";
+  const basePause = Math.max(0, Number(els.stepPause.value) || 0);
+  const dynMult = Math.max(0.5, Number(els.dynamicMultiplier.value) || 1.2);
+  const sentPause = Math.max(0, Number(els.sentencePause.value) || 0);
+  const introMode = els.introMode.value;
+  const introSec =
+    introMode === "chime_and_voice" ? 1.8 : introMode === "none" ? 0 : introMode === "chime" ? 0.7 : 1.2;
+
+  let totalSec = 0;
+  currentPairs.forEach((p, sIdx) => {
+    totalSec += introSec;
+    const viWords = Math.max(2, String(p.vi || "").trim().split(/\s+/).length);
+    const zhChars = Math.max(2, String(p.zh || "").replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "").length);
+    const baseViDur = Math.max(1.1, viWords * 0.34);
+    const baseZhDur = Math.max(1.1, zhChars * 0.28);
+
+    currentSteps.forEach((st, idx) => {
+      let clipDur = baseViDur * normFactor;
+      if (st.type === "zh_normal") clipDur = baseZhDur * normFactor;
+      else if (st.type === "zh_slow") clipDur = baseZhDur * slowFactor;
+      else if (st.type === "zh_slower") clipDur = baseZhDur * slowerFactor;
+      totalSec += clipDur;
+
+      if (idx < currentSteps.length - 1) {
+        if (st.pause_sec !== null && st.pause_sec !== undefined && st.pause_sec !== "") {
+          totalSec += Math.max(0, Number(st.pause_sec) || 0);
+        } else if (isDynamic) {
+          totalSec += Math.max(basePause, clipDur * dynMult);
+        } else {
+          totalSec += basePause;
+        }
+      }
+    });
+    if (sIdx < currentPairs.length - 1) totalSec += sentPause;
+    else totalSec += 1.0;
+  });
+
+  els.estDurationBadge.textContent = `⏱️ Ước tính ~${fmtDuration(totalSec)}`;
+}
 
 function fmtRate(v) {
   const n = Number(v) || 0;
@@ -259,7 +329,7 @@ function syncVisibilityAndLabels() {
 
   const isDynamic = els.pauseMode.value === "dynamic";
   els.dynamicMultGroup.classList.toggle("hidden", !isDynamic);
-  els.lblStepPauseInput.textContent = isDynamic ? "Nghỉ tối thiểu (giây)" : "Nghỉ giữa các bước (giây)";
+  els.lblStepPauseInput.textContent = isDynamic ? "Nghỉ tối thiểu (s)" : "Nghỉ giữa bước (s)";
 
   if (els.btnGenerate && els.mp4Mode) {
     els.btnGenerate.textContent =
@@ -269,6 +339,7 @@ function syncVisibilityAndLabels() {
   }
 
   renderPipeline();
+  updateEstimatedDuration();
 }
 
 function renderPipeline() {
@@ -358,15 +429,34 @@ window.editStepPause = function (idx) {
 function renderPairsTable() {
   els.pairCountBadge.textContent = `${currentPairs.length} cặp câu`;
   els.tableCount.textContent = String(currentPairs.length);
+  updateEstimatedDuration();
 
   if (!currentPairs.length) {
     els.pairsTableBody.innerHTML = `<tr><td colspan="4" class="empty-cell">Chưa có dữ liệu. Hãy dán văn bản, nhập file .txt hoặc bấm "Chèn mẫu".</td></tr>`;
     return;
   }
 
-  els.pairsTableBody.innerHTML = currentPairs
+  const q = (els.pairFilterInput?.value || "").trim().toLowerCase();
+  const indexedRows = currentPairs
+    .map((p, idx) => ({ p, idx }))
+    .filter(({ p, idx }) => {
+      if (!q) return true;
+      return (
+        String(idx + 1) === q ||
+        String(p.vi || "").toLowerCase().includes(q) ||
+        String(p.zh || "").toLowerCase().includes(q) ||
+        String(p.pinyin || "").toLowerCase().includes(q)
+      );
+    });
+
+  if (!indexedRows.length) {
+    els.pairsTableBody.innerHTML = `<tr><td colspan="4" class="empty-cell">Không tìm thấy câu nào khớp từ khóa "${escapeHtml(q)}".</td></tr>`;
+    return;
+  }
+
+  els.pairsTableBody.innerHTML = indexedRows
     .map(
-      (p, idx) => `
+      ({ p, idx }) => `
       <tr>
         <td><strong>${idx + 1}</strong></td>
         <td>
@@ -679,13 +769,31 @@ async function pollJob() {
   }
 }
 
+function syncTheaterButtons(activeMode) {
+  const hasBoth = Boolean(currentTheaterUrls.mp4 && currentTheaterUrls.mp3);
+  els.playerModeSwitch?.classList.toggle("hidden", !hasBoth);
+  if (els.btnModeVideo && els.btnModeAudio) {
+    const isVid = activeMode === "video";
+    els.btnModeVideo.className = isVid ? "btn btn-xs btn-primary" : "btn btn-xs btn-outline";
+    els.btnModeAudio.className = !isVid ? "btn btn-xs btn-primary" : "btn btn-xs btn-outline";
+  }
+  const hasChapters = Array.isArray(activeTimeline) && activeTimeline.length > 0;
+  els.btnCopyYtTimestamps?.classList.toggle("hidden", !hasChapters);
+}
+
+function scrollResultIntoView() {
+  setTimeout(() => {
+    els.resultBox?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, 60);
+}
+
 function displayBundleResult(r) {
   els.resultBox.classList.remove("hidden");
   els.resultTitle.textContent =
     r.part_count > 1
-      ? `Đã tạo thành công ${r.part_count} phần MP3 (${r.sentence_count} câu)!`
-      : `Đã tạo file MP3 & LRC thành công (${r.sentence_count} câu)!`;
-  els.resultStats.textContent = `Tổng thời lượng: ${fmtDuration(r.duration_seconds)} • Tổng dung lượng: ${fmtBytes(r.total_bytes)}`;
+      ? `Đã tạo thành công ${r.part_count} phần (${r.sentence_count} câu)!`
+      : `Đã tạo thành công bài học (${r.sentence_count} câu)!`;
+  els.resultStats.textContent = `Tổng thời lượng: ${fmtDuration(r.duration_seconds)} • Tổng dung lượng Audio: ${fmtBytes(r.total_bytes)}`;
 
   if (r.has_zip && r.zip_download_url) {
     els.btnDownloadZip.classList.remove("hidden");
@@ -700,6 +808,7 @@ function displayBundleResult(r) {
     loadPartIntoPlayer(0, false);
   }
   els.savedPath.textContent = `Thư mục lưu trên máy: ${r.output_dir}`;
+  scrollResultIntoView();
 }
 
 function renderPartsList(activeIdx) {
@@ -730,6 +839,7 @@ function showVideoModePlayer(mp4StreamUrl, autoPlay) {
   els.karaokeStage?.classList.add("hidden");
   els.resultVideo.classList.remove("hidden");
   els.resultVideo.src = `${mp4StreamUrl}?t=${Date.now()}`;
+  syncTheaterButtons("video");
   if (autoPlay) els.resultVideo.play().catch(() => {});
 }
 
@@ -741,6 +851,7 @@ function showAudioModePlayer(mp3StreamUrl, autoPlay) {
   els.resultAudio.classList.remove("hidden");
   els.karaokeStage?.classList.remove("hidden");
   els.resultAudio.src = `${mp3StreamUrl}?t=${Date.now()}`;
+  syncTheaterButtons("audio");
   updateKaraokeAtTime(0);
   if (autoPlay) els.resultAudio.play().catch(() => {});
 }
@@ -751,6 +862,10 @@ window.loadPartIntoPlayer = function (idx, autoPlay) {
   if (!p) return;
   renderPartsList(idx);
   activeTimeline = p.timeline || [];
+  currentTheaterUrls = {
+    mp4: p.has_mp4 ? p.mp4_stream_url : "",
+    mp3: p.stream_url || "",
+  };
   if (p.has_mp4 && p.mp4_stream_url) {
     showVideoModePlayer(p.mp4_stream_url, autoPlay);
   } else {
@@ -800,8 +915,11 @@ els.resultAudio.addEventListener("seeked", () => {
 
 // --- Danh sách file gần đây & Chuyển đổi nhanh MP3 -> MP4 YouTube ---
 function renderRecentFiles(files) {
+  if (els.recentCountBadge) {
+    els.recentCountBadge.textContent = `${files.length} file`;
+  }
   if (!files.length) {
-    els.recentList.innerHTML = `<div class="empty-cell">Chưa có file nào được tạo.</div>`;
+    els.recentList.innerHTML = `<div class="empty-cell" style="grid-column: 1 / -1;">Chưa có file nào được tạo.</div>`;
     return;
   }
   window._recentFiles = files;
@@ -809,11 +927,11 @@ function renderRecentFiles(files) {
     .map(
       (f, idx) => `
       <div class="recent-item">
-        <div>
+        <div style="min-width: 0; flex: 1;">
           <div class="recent-item-title">${escapeHtml(f.filename)}</div>
-          <div class="recent-item-meta">${fmtDuration(f.duration_seconds)} • MP3: ${fmtBytes(f.total_bytes)}${f.has_mp4 ? ` • MP4: ${fmtBytes(f.mp4_bytes)}` : ""} • ${escapeHtml(f.created_at)}</div>
+          <div class="recent-item-meta">${fmtDuration(f.duration_seconds)} • MP3: ${fmtBytes(f.total_bytes)}${f.has_mp4 ? ` • <strong style="color:var(--primary-text)">MP4 1080p: ${fmtBytes(f.mp4_bytes)}</strong>` : ""} • ${escapeHtml(f.created_at)}</div>
         </div>
-        <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+        <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end; flex-shrink:0;">
           ${
             f.has_mp4
               ? `<button type="button" class="btn btn-xs btn-outline" onclick="playRecentVideoByIndex(${idx})">📺 Xem</button>
@@ -827,6 +945,17 @@ function renderRecentFiles(files) {
       </div>`
     )
     .join("");
+}
+
+async function loadTimelineForRecentFile(f) {
+  if (!f || !f.has_lrc || !f.lrc_timeline_url) return [];
+  try {
+    const r = await fetch(f.lrc_timeline_url);
+    const d = await r.json();
+    return d.timeline || [];
+  } catch (_e) {
+    return [];
+  }
 }
 
 window.convertExistingToMp4 = async function (mp3Filename, btnEl) {
@@ -850,11 +979,20 @@ window.convertExistingToMp4 = async function (mp3Filename, btnEl) {
     if (!res.ok) throw new Error(data.error || "Không thể tạo file MP4.");
     renderRecentFiles(data.recent_files || []);
 
+    const matched = (data.recent_files || []).find((x) => x.filename === mp3Filename);
+    activeTimeline = await loadTimelineForRecentFile(matched);
+    currentTheaterUrls = {
+      mp4: data.mp4_stream_url,
+      mp3: matched ? matched.stream_url : "",
+    };
+
     els.resultBox.classList.remove("hidden");
     els.resultTitle.textContent = `Đã xuất Video YouTube: ${data.mp4_filename}`;
     els.resultStats.textContent = `Độ phân giải: Full HD 1080p • Dung lượng MP4: ${fmtBytes(data.mp4_bytes)}`;
+    els.partsList.innerHTML = `<div class="part-item active"><div><strong>${escapeHtml(data.mp4_filename)}</strong><div class="recent-item-meta">Video YouTube 1080p • ${fmtBytes(data.mp4_bytes)}</div></div><a class="btn btn-xs btn-primary" href="${escapeHtml(data.mp4_download_url)}" download>🎬 Tải Video .MP4</a></div>`;
     els.savedPath.textContent = `Đã lưu trực tiếp tại: ${data.mp4_full_path}`;
     showVideoModePlayer(data.mp4_stream_url, true);
+    scrollResultIntoView();
   } catch (err) {
     alert(`Lỗi xuất MP4: ${err.message}`);
     if (btnEl) {
@@ -864,37 +1002,34 @@ window.convertExistingToMp4 = async function (mp3Filename, btnEl) {
   }
 };
 
-window.playRecentVideoByIndex = function (idx) {
+window.playRecentVideoByIndex = async function (idx) {
   const f = (window._recentFiles || [])[idx];
   if (!f || !f.has_mp4) return;
+  activeTimeline = await loadTimelineForRecentFile(f);
+  currentTheaterUrls = { mp4: f.mp4_stream_url, mp3: f.stream_url };
   els.resultBox.classList.remove("hidden");
   els.btnDownloadZip.classList.add("hidden");
   els.resultTitle.textContent = f.mp4_filename;
-  els.resultStats.textContent = `Full HD 1080p • Thời lượng: ${fmtDuration(f.duration_seconds)} • Dung lượng: ${fmtBytes(f.mp4_bytes)}`;
-  els.partsList.innerHTML = `<div class="part-item active"><div><strong>${escapeHtml(f.mp4_filename)}</strong></div><a class="btn btn-xs btn-primary" href="${escapeHtml(f.mp4_download_url)}" download>🎬 Tải Video .MP4</a></div>`;
+  els.resultStats.textContent = `Full HD 1080p • Thời lượng: ${fmtDuration(f.duration_seconds)} • Dung lượng MP4: ${fmtBytes(f.mp4_bytes)}`;
+  els.partsList.innerHTML = `<div class="part-item active"><div><strong>${escapeHtml(f.mp4_filename)}</strong><div class="recent-item-meta">${fmtDuration(f.duration_seconds)} • MP4: ${fmtBytes(f.mp4_bytes)} • MP3: ${fmtBytes(f.total_bytes)}</div></div><div style="display:flex;gap:5px;"><a class="btn btn-xs btn-primary" href="${escapeHtml(f.mp4_download_url)}" download>🎬 Tải MP4</a><a class="btn btn-xs btn-outline" href="${escapeHtml(f.download_url)}" download>MP3</a></div></div>`;
   els.savedPath.textContent = `Đã lưu tại: ${f.full_path.replace(/\.mp3$/i, ".mp4")}`;
   showVideoModePlayer(f.mp4_stream_url, true);
+  scrollResultIntoView();
 };
 
 window.playRecentByIndex = async function (idx) {
   const f = (window._recentFiles || [])[idx];
   if (!f) return;
+  activeTimeline = await loadTimelineForRecentFile(f);
+  currentTheaterUrls = { mp4: f.has_mp4 ? f.mp4_stream_url : "", mp3: f.stream_url };
   els.resultBox.classList.remove("hidden");
   els.btnDownloadZip.classList.add("hidden");
   els.resultTitle.textContent = f.filename;
   els.resultStats.textContent = `Thời lượng: ${fmtDuration(f.duration_seconds)} • Dung lượng: ${fmtBytes(f.total_bytes)}`;
-  els.partsList.innerHTML = "";
+  els.partsList.innerHTML = `<div class="part-item active"><div><strong>${escapeHtml(f.filename)}</strong><div class="recent-item-meta">${fmtDuration(f.duration_seconds)} • MP3: ${fmtBytes(f.total_bytes)}</div></div><div style="display:flex;gap:5px;">${f.has_mp4 ? `<a class="btn btn-xs btn-primary" href="${escapeHtml(f.mp4_download_url)}" download>🎬 Tải MP4</a>` : ""}<a class="btn btn-xs btn-outline" href="${escapeHtml(f.download_url)}" download>MP3</a>${f.has_lrc ? `<a class="btn btn-xs btn-success" href="${escapeHtml(f.lrc_download_url)}" download>LRC</a>` : ""}</div></div>`;
   els.savedPath.textContent = `Đã lưu tại: ${f.full_path}`;
-
-  activeTimeline = [];
-  if (f.has_lrc && f.lrc_timeline_url) {
-    try {
-      const r = await fetch(f.lrc_timeline_url);
-      const d = await r.json();
-      activeTimeline = d.timeline || [];
-    } catch (_e) {}
-  }
   showAudioModePlayer(f.stream_url, true);
+  scrollResultIntoView();
 };
 
 // --- Sự kiện ---
@@ -1106,6 +1241,89 @@ document.querySelectorAll("[data-preview-zh]").forEach((btn) => {
 els.btnGenerate.addEventListener("click", startGeneration);
 els.btnCancel.addEventListener("click", async () => {
   if (activeJobId) await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
+});
+
+// Thu gọn / mở rộng ô dán văn bản thô
+function setRawInputCollapsed(collapsed) {
+  if (!els.rawInputCard || !els.rawInputBody || !els.btnToggleRawInput) return;
+  els.rawInputCard.classList.toggle("is-collapsed", collapsed);
+  els.rawInputBody.classList.toggle("hidden", collapsed);
+  els.btnToggleRawInput.textContent = collapsed ? "Mở rộng ▼" : "Thu gọn ▲";
+  localStorage.setItem("cn_voice_raw_collapsed", collapsed ? "1" : "0");
+}
+
+els.btnToggleRawInput?.addEventListener("click", () => {
+  const next = !els.rawInputCard.classList.contains("is-collapsed");
+  setRawInputCollapsed(next);
+});
+
+if (localStorage.getItem("cn_voice_raw_collapsed") === "1") {
+  setRawInputCollapsed(true);
+}
+
+// Lọc nhanh danh sách câu trong bảng
+els.pairFilterInput?.addEventListener("input", () => {
+  renderPairsTable();
+});
+
+// Chuyển chế độ Xem Video MP4 <-> Nghe MP3 Karaoke & Đóng khung xem trước
+els.btnModeVideo?.addEventListener("click", () => {
+  if (currentTheaterUrls.mp4) showVideoModePlayer(currentTheaterUrls.mp4, false);
+});
+
+els.btnModeAudio?.addEventListener("click", () => {
+  if (currentTheaterUrls.mp3) showAudioModePlayer(currentTheaterUrls.mp3, false);
+});
+
+els.btnCloseResult?.addEventListener("click", () => {
+  els.resultVideo?.pause();
+  els.resultAudio?.pause();
+  els.resultBox?.classList.add("hidden");
+});
+
+// Sao chép mốc thời gian (YouTube Chapters) từ timeline hiện tại
+els.btnCopyYtTimestamps?.addEventListener("click", async () => {
+  if (!Array.isArray(activeTimeline) || !activeTimeline.length) return;
+  const chapters = [];
+  const seenSentences = new Set();
+
+  activeTimeline.forEach((item) => {
+    let sNum = item.sentence_index;
+    let label = "";
+    if (item.raw_lyric) {
+      const m = String(item.raw_lyric).match(/^#(\d+)\s*\([^)]*\)\s*(.*)$/);
+      if (m) {
+        sNum = Number(m[1]);
+        label = m[2].replace(/\s*—\s*/g, " | ").trim();
+      } else {
+        label = String(item.raw_lyric).trim();
+      }
+    } else {
+      label = `${item.zh || ""} — ${item.vi || ""}`.trim();
+    }
+    const key = sNum ? `s_${sNum}` : `t_${item.time_sec}`;
+    if (seenSentences.has(key)) return;
+    seenSentences.add(key);
+
+    const ts = chapters.length === 0 ? "00:00" : fmtYtTimestamp(item.time_sec);
+    const prefix = sNum ? `Câu ${sNum}: ` : "";
+    const cleanLabel = label.length > 88 ? label.slice(0, 85) + "..." : label;
+    chapters.push(`${ts} ${prefix}${cleanLabel}`);
+  });
+
+  if (!chapters.length) return;
+  const headerTitle = els.resultTitle?.textContent || "Mốc thời gian bài học";
+  const textToCopy = `📌 ${headerTitle}\n\n${chapters.join("\n")}`;
+  try {
+    await navigator.clipboard.writeText(textToCopy);
+    const orig = els.btnCopyYtTimestamps.textContent;
+    els.btnCopyYtTimestamps.textContent = `✅ Đã copy ${chapters.length} mốc YouTube!`;
+    setTimeout(() => {
+      els.btnCopyYtTimestamps.textContent = orig;
+    }, 2400);
+  } catch (_e) {
+    prompt("Sao chép danh sách mốc thời gian YouTube bên dưới:", textToCopy);
+  }
 });
 
 // Khởi động

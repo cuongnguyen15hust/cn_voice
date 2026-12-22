@@ -355,9 +355,9 @@ body {
 
 /* ==================== COMMON CARDS, FORMS, BUTTONS ==================== */
 .app-container {
-  max-width: 1380px;
+  max-width: 1520px;
   margin: 0 auto;
-  padding: 18px 22px 48px;
+  padding: 16px 24px 48px;
 }
 
 .studio-subheader {
@@ -685,13 +685,62 @@ input[type="number"]:focus {
 
 .main-grid {
   display: grid;
-  grid-template-columns: 1.36fr 1fr;
+  grid-template-columns: minmax(0, 1.48fr) minmax(420px, 1fr);
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
 }
 
-@media (max-width: 1020px) {
-  .main-grid { grid-template-columns: 1fr; }
+.left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.left-col > .card,
+.right-col > .card {
+  margin-bottom: 0;
+}
+
+.raw-input-card.is-collapsed .card-header {
+  margin-bottom: 0;
+}
+
+.sentences-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.right-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.console-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.compact-header {
+  margin-bottom: 4px;
+}
+
+.table-filter-input {
+  width: 175px !important;
+  padding: 5px 10px !important;
+  font-size: 0.8rem !important;
+  border-radius: 8px !important;
+}
+
+@media (max-width: 1080px) {
+  .main-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .warnings-box {
@@ -705,10 +754,16 @@ input[type="number"]:focus {
 }
 
 .table-wrapper {
-  max-height: 500px;
+  flex: 1;
+  min-height: 360px;
+  max-height: 540px;
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+.raw-input-card.is-collapsed + .sentences-card .table-wrapper {
+  max-height: 700px;
 }
 
 .pairs-table {
@@ -762,84 +817,243 @@ input[type="number"]:focus {
 .mini-del-btn:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
 
 .empty-cell { text-align: center; color: var(--muted); padding: 20px 12px !important; }
-.form-group { margin-top: 10px; }
-.form-group label { display: block; font-size: 0.82rem; font-weight: 600; margin-bottom: 4px; color: var(--text-sec); }
-.input-with-btn { display: flex; gap: 7px; }
+.form-group { margin-top: 9px; }
+.form-group label { display: block; font-size: 0.8rem; font-weight: 600; margin-bottom: 4px; color: var(--text-sec); }
+.input-with-btn { display: flex; align-items: center; gap: 6px; }
+.input-with-btn select { flex: 1; min-width: 0; }
 .preview-strip { display: flex; align-items: center; gap: 5px; margin-top: 6px; flex-wrap: wrap; font-size: 0.79rem; color: var(--muted); }
-.divider { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
-.slider-group { margin-bottom: 9px; }
-.slider-label { display: flex; justify-content: space-between; font-size: 0.83rem; margin-bottom: 2px; }
-input[type="range"] { width: 100%; accent-color: var(--primary); }
+.divider { border: none; border-top: 1px solid var(--border); margin: 13px 0; }
+
+/* Ma trận thanh kéo tốc độ 1 dòng gọn gàng */
+.speed-matrix {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--card-elevated);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.speed-row {
+  display: grid;
+  grid-template-columns: 168px 1fr 44px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.81rem;
+}
+.speed-name {
+  color: var(--text-sec);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.speed-val {
+  text-align: right;
+  font-size: 0.8rem;
+  color: var(--primary-text);
+  font-variant-numeric: tabular-nums;
+}
+
+input[type="range"] { width: 100%; accent-color: var(--primary); margin: 0; cursor: pointer; }
 .two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 0.85rem; cursor: pointer; }
-.generate-actions { display: flex; gap: 10px; margin-top: 14px; }
+.pause-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 10px;
+}
+.lrc-estimate-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 11px;
+  flex-wrap: wrap;
+}
+.est-duration-pill {
+  font-size: 0.77rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  white-space: nowrap;
+}
+.checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 0.84rem; cursor: pointer; }
+.generate-actions { display: flex; gap: 10px; margin-top: 13px; }
 
 .progress-box {
-  margin-top: 14px;
-  padding: 12px 14px;
+  margin-top: 12px;
+  padding: 11px 13px;
   background: var(--card-elevated);
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-.progress-top { display: flex; justify-content: space-between; font-size: 0.84rem; margin-bottom: 6px; }
-.progress-bar-track { height: 10px; background: var(--input-bg); border-radius: 999px; overflow: hidden; }
+.progress-top { display: flex; justify-content: space-between; font-size: 0.83rem; margin-bottom: 6px; gap: 8px; }
+.progress-bar-track { height: 9px; background: var(--input-bg); border-radius: 999px; overflow: hidden; }
 .progress-bar-fill { height: 100%; background: linear-gradient(90deg, var(--primary), #38bdf8); transition: width 0.25s; }
-.progress-meta { margin-top: 5px; font-size: 0.76rem; color: var(--muted); text-align: right; }
+.progress-meta { margin-top: 4px; font-size: 0.75rem; color: var(--muted); text-align: right; }
 
-.result-box {
-  margin-top: 14px;
-  padding: 14px;
-  background: var(--card-elevated);
-  border: 1px solid var(--success);
-  border-radius: 12px;
+/* Khu vực Xem trước Kết quả (Theater Stage) & Thư viện File rộng toàn màn hình */
+.studio-bottom-dock {
+  margin-top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
-.result-header-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
-.result-title { font-weight: 700; color: var(--success); }
-.result-stats { font-size: 0.82rem; color: var(--text-sec); }
+
+.result-theater-card {
+  border: 1px solid var(--success);
+  box-shadow: var(--shadow-card);
+  margin-bottom: 0;
+}
+
+.result-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.result-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.player-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: var(--input-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+}
+
+.result-title { font-size: 1.04rem; font-weight: 800; color: var(--success); }
+.result-stats { font-size: 0.83rem; color: var(--text-sec); margin-top: 2px; }
+
+.result-theater-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(320px, 1fr);
+  gap: 18px;
+  align-items: start;
+  margin-top: 14px;
+}
+
+@media (max-width: 980px) {
+  .result-theater-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.theater-media-col {
+  min-width: 0;
+}
+
+.theater-files-col {
+  background: var(--card-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 15px;
+}
+
+.theater-files-heading {
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
 
 .karaoke-stage {
   background: var(--input-bg);
   color: var(--text);
-  border-radius: 10px;
-  padding: 14px;
+  border-radius: 12px;
+  padding: 22px 18px;
   margin-bottom: 10px;
   text-align: center;
-  min-height: 108px;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 4px;
+  gap: 6px;
   border: 1px solid var(--border-strong);
 }
-.karaoke-badge { align-self: center; font-size: 0.74rem; font-weight: 700; background: var(--primary-soft); color: var(--primary-text); padding: 2px 10px; border-radius: 999px; }
-.karaoke-zh { font-size: 1.24rem; font-weight: 700; color: var(--text); }
-.karaoke-py { font-size: 0.9rem; color: var(--gold); }
-.karaoke-vi { font-size: 0.86rem; color: var(--text-sec); }
+.karaoke-badge { align-self: center; font-size: 0.76rem; font-weight: 700; background: var(--primary-soft); color: var(--primary-text); padding: 3px 11px; border-radius: 999px; }
+.karaoke-zh { font-size: 1.45rem; font-weight: 700; color: var(--text); }
+.karaoke-py { font-size: 0.98rem; color: var(--gold); }
+.karaoke-vi { font-size: 0.92rem; color: var(--text-sec); }
 
-.result-box audio { width: 100%; height: 38px; margin-bottom: 10px; }
+.theater-media-col audio { width: 100%; height: 40px; }
 .result-video {
   width: 100%;
-  border-radius: 10px;
+  max-height: 440px;
+  border-radius: 12px;
   background: #050816;
-  margin-bottom: 10px;
   border: 1px solid var(--border-strong);
   aspect-ratio: 16 / 9;
+  display: block;
 }
-.parts-list, .recent-list { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+
+.parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 350px;
+  overflow-y: auto;
+}
+
+.recent-library-card {
+  margin-bottom: 0;
+}
+
+.recent-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .recent-grid {
+    grid-template-columns: 1fr;
+  }
+  .two-cols {
+    grid-template-columns: 1fr;
+  }
+  .speed-row {
+    grid-template-columns: 125px 1fr 42px;
+  }
+}
+
 .part-item, .recent-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   background: var(--input-bg);
   border: 1px solid var(--border);
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 0.82rem;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.83rem;
+  transition: border-color 0.15s, background 0.15s;
 }
-.part-item.active { border-color: var(--primary); }
-.recent-item-title { font-weight: 600; word-break: break-all; }
+.recent-item:hover, .part-item:hover {
+  border-color: var(--border-strong);
+  background: var(--card-elevated);
+}
+.part-item.active { border-color: var(--primary); background: var(--primary-soft); }
+.recent-item-title { font-weight: 700; word-break: break-word; line-height: 1.35; }
 .recent-item-meta, .saved-path { font-size: 0.75rem; color: var(--muted); margin-top: 4px; }
+.saved-path { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); word-break: break-all; }
 
 /* ==================== HANZILET PRO (VOCABULARY WORKSPACE) ==================== */
 .vocab-layout {
