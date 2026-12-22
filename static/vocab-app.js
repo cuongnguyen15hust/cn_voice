@@ -1979,10 +1979,32 @@
   };
 
   // ==================== GLOBAL SEARCH & THEME ====================
+  function setTheme(nextTheme, persist = true) {
+    const theme = nextTheme === "light" ? "light" : "dark";
+    state.settings.theme = theme;
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("cn_voice_theme", theme);
+    } catch (_e) {}
+    document.querySelectorAll("[data-theme-opt]").forEach((btn) => {
+      const isActive = btn.getAttribute("data-theme-opt") === theme;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+    });
+    if (persist) {
+      saveState();
+    }
+  }
+
   function applyTheme() {
-    document.documentElement.setAttribute("data-theme", state.settings.theme || "dark");
-    const btn = document.getElementById("themeToggleBtn");
-    if (btn) btn.textContent = state.settings.theme === "dark" ? "☀️" : "🌙";
+    let preferred = state.settings.theme;
+    try {
+      const explicit = localStorage.getItem("cn_voice_theme");
+      if (explicit === "light" || explicit === "dark") {
+        preferred = explicit;
+      }
+    } catch (_e) {}
+    setTheme(preferred || "dark", false);
   }
 
   function setupGlobalEvents() {
@@ -1996,11 +2018,14 @@
       document.getElementById("vocabSidebar")?.classList.toggle("open");
     });
 
-    // Theme toggle
-    document.getElementById("themeToggleBtn")?.addEventListener("click", () => {
-      state.settings.theme = state.settings.theme === "dark" ? "light" : "dark";
-      saveState();
-      applyTheme();
+    // 2-option Theme Switcher (Dark / Light)
+    document.querySelectorAll("[data-theme-opt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chosen = btn.getAttribute("data-theme-opt");
+        if (chosen && chosen !== state.settings.theme) {
+          setTheme(chosen, true);
+        }
+      });
     });
 
     // Stroke modal controls

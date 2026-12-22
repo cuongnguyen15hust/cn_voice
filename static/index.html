@@ -4,7 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CN Voice &amp; HanziLet Pro — Phòng Thu MP3 &amp; Ôn Từ Vựng Tiếng Trung</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("cn_voice_theme");
+        if (!t) {
+          var raw = localStorage.getItem("cn_voice_hanzilet_pro_v2");
+          if (raw) t = (JSON.parse(raw).settings || {}).theme;
+        }
+        if (t === "light" || t === "dark") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (_e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css?v=2" />
   <script src="https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/dist/hanzi-writer.min.js" defer></script>
 </head>
 <body>
@@ -52,7 +66,10 @@
         <span class="dot dot-mastered"></span>
         <span>Thuộc: <strong id="globalMasteredCount">0</strong>/<span id="globalTotalCount">1139</span></span>
       </div>
-      <button type="button" id="themeToggleBtn" class="icon-btn" title="Đổi giao diện Sáng / Tối">☀️</button>
+      <div class="theme-switch" id="themeSwitch" role="group" aria-label="Chọn giao diện Dark hoặc Light">
+        <button type="button" class="theme-opt active" data-theme-opt="dark" title="Giao diện Tối (Dark)">🌙 Dark</button>
+        <button type="button" class="theme-opt" data-theme-opt="light" title="Giao diện Sáng (Light)">☀️ Light</button>
+      </div>
     </div>
   </header>
 
@@ -599,6 +616,13 @@
         <button type="button" id="closeVocabSettingsBtn" class="icon-btn">✕</button>
       </div>
       <div class="settings-list">
+        <div class="setting-row">
+          <span>🎨 Giao diện hiển thị</span>
+          <div class="theme-switch">
+            <button type="button" class="theme-opt active" data-theme-opt="dark">🌙 Dark</button>
+            <button type="button" class="theme-opt" data-theme-opt="light">☀️ Light</button>
+          </div>
+        </div>
         <label class="setting-row">
           <span>🎙️ Dùng giọng AI Neural (Edge TTS) chất lượng cao</span>
           <input type="checkbox" id="vSetUseNeuralTts" checked />
@@ -639,7 +663,7 @@
   <audio id="previewAudio" hidden></audio>
 
   <script src="/static/vocab-data.js"></script>
-  <script src="/static/app.js"></script>
-  <script src="/static/vocab-app.js"></script>
+  <script src="/static/app.js?v=2"></script>
+  <script src="/static/vocab-app.js?v=2"></script>
 </body>
 </html>
