@@ -1,5 +1,6 @@
 # Python virtual environments & bytecode
 .venv/
+.venv_gpu/
 venv/
 __pycache__/
 *.py[cod]

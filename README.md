@@ -12,7 +12,11 @@ Bộ công cụ học tiếng Trung **2-trong-1** chạy local trên trình duy�
   - *Học bài mới (6 bước chuẩn):* `Việt` ➔ `Trung (1.0x)` ➔ `Trung chậm (-25%)` ➔ `Trung rất chậm (-45%)` ➔ `Việt` ➔ `Trung (1.0x)`
   - *Luyện phản xạ nói (Recall)*, *Shadowing thuần Trung*, *Ôn tập nhanh*, hoặc thêm/xóa/sắp xếp tự do từng bước.
 - **Tín hiệu mở đầu câu & Khoảng nghỉ thông minh (Dynamic Pause):** Tùy chọn chuông *"Ting"*, đọc số thứ tự câu (*"Câu 1"* / *"第1句"*), nghỉ cố định hoặc tự giãn thời gian nghỉ theo độ dài câu để đọc nhại theo.
-- **Phối đa giọng Nam & Nữ (Microsoft Edge Neural TTS):** Miễn phí, không cần API key, ghép trực tiếp frame MP3 CBR (`24kHz, 48kbps, Mono`) không cần cài FFmpeg.
+- **2 Chế độ Giọng đọc AI (Local GPU Offline & Online Cloud):**
+  - **🖥️ Local GPU Offline (Khuyên dùng cho máy có GPU NVIDIA):** Chạy hoàn toàn cục bộ 100% không cần mạng, không giới hạn số câu, không bao giờ gặp lỗi chặn IP `1006`:
+    - **Tiếng Việt:** **VieNeu-TTS v3 Turbo** (48 kHz, 12+ giọng Bắc – Trung – Nam tự nhiên, chạy gộp batch CUDA tốc độ gấp ~30–50 lần thời gian thực).
+    - **Tiếng Trung:** **Kokoro-82M Mandarin** (8 giọng Nam/Nữ Phổ thông, điều chỉnh tốc độ đọc chậm trực tiếp từ mô hình).
+  - **☁️ Online Cloud:** Microsoft Edge Neural TTS kết hợp tự động dự phòng sang Google TTS khi IP bị giới hạn tốc độ.
 - **Chia nhỏ file & Màn hình Karaoke `.LRC`:** Gộp 1 file hoặc tự chia `10 / 20 / 25 / 50 câu mỗi phần`, xuất kèm lời `.lrc` đồng bộ từng phần trăm giây và gói `.ZIP`.
 
 ---

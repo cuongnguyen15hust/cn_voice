@@ -180,7 +180,18 @@
         <!-- Cột phải: Cấu hình giọng, Dynamic Pause, Chuông/Số câu, Chia file, Xuất MP3+LRC -->
         <div class="right-col">
           <section class="card">
-            <h2>2. Giọng đọc AI &amp; Phối giọng Nam – Nữ</h2>
+            <div class="card-header" style="margin-bottom: 6px;">
+              <h2>2. Giọng đọc AI &amp; Phối giọng Nam – Nữ</h2>
+              <span class="v-badge v-badge-green" id="gpuStatusBadge">Đang kiểm tra GPU...</span>
+            </div>
+
+            <div class="form-group">
+              <label for="ttsEngine">Bộ máy tạo giọng nói (TTS Engine)</label>
+              <select id="ttsEngine">
+                <option value="local_gpu">🖥️ Local GPU Offline (VieNeu-TTS + Kokoro — Không giới hạn, không cần mạng)</option>
+                <option value="edge_online">☁️ Online Cloud (Edge TTS + Tự dự phòng Google TTS)</option>
+              </select>
+            </div>
 
             <div class="form-group">
               <label for="viVoice">Giọng Tiếng Việt</label>

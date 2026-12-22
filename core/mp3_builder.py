@@ -13,6 +13,14 @@ import edge_tts
 from edge_tts.drm import DRM
 from edge_tts.exceptions import ConnectionClosedBeforeAudio, IncompleteAudio, NoAudioReceived
 
+from core.local_gpu_tts import (
+    LOCAL_GPU_MANAGER,
+    LOCAL_VI_VOICES,
+    LOCAL_ZH_VOICES,
+    map_to_local_vi_voice,
+    map_to_local_zh_voice,
+    rate_str_to_speed,
+)
 from core.parser import DialoguePair, contains_cjk
 
 # Chuẩn MPEG-2 Layer III do Edge TTS xuất ra (audio-24khz-48kbitrate-mono-mp3):
@@ -108,9 +116,10 @@ def default_steps() -> List[Dict[str, Any]]:
 
 @dataclass
 class BuildConfig:
-    vi_voice: str = "vi-VN-HoaiMyNeural"
-    zh_voice: str = "zh-CN-XiaoxiaoNeural"
-    zh_voice_2: str = "zh-CN-YunxiNeural"
+    tts_engine: str = "local_gpu"  # "local_gpu" | "edge_online"
+    vi_voice: str = "Trúc Ly"
+    zh_voice: str = "zf_xiaoxiao"
+    zh_voice_2: str = "zm_yunxi"
     zh_voice_mode: str = "single"  # "single" | "alternate_sentence" | "alternate_speed"
     vi_rate: int = 0
     zh_normal_rate: int = 0
@@ -190,14 +199,28 @@ def resolve_zh_voice(config: BuildConfig, sentence_index: int, step_type: str) -
     return config.zh_voice
 
 
+def is_chinese_voice_id(voice: str) -> bool:
+    return voice.startswith(("zh-", "zf_", "zm_"))
+
+
+def is_vietnamese_voice_id(voice: str) -> bool:
+    return not is_chinese_voice_id(voice)
+
+
 def resolve_step_spec(pair: DialoguePair, step_type: str, config: BuildConfig) -> Tuple[str, str, str]:
-    """Trả về (voice, rate_str, text) cho một bước đọc của cặp câu (có tự bảo vệ lệch ngôn ngữ)."""
-    zh_primary = resolve_zh_voice(config, pair.index, "zh_normal")
+    """Trả về (voice, rate_str, text) cho một bước đọc của cặp câu (hỗ trợ cả Local GPU & Online)."""
+    is_local = config.tts_engine == "local_gpu"
+    vi_base = map_to_local_vi_voice(config.vi_voice) if is_local else config.vi_voice
+    zh_primary_raw = resolve_zh_voice(config, pair.index, "zh_normal")
+    zh_primary = map_to_local_zh_voice(zh_primary_raw) if is_local else zh_primary_raw
+
     if step_type == "vi":
-        safe_v = pick_safe_voice(config.vi_voice, pair.vi, config.vi_voice, zh_primary)
+        safe_v = pick_safe_voice(vi_base, pair.vi, vi_base, zh_primary)
         return (safe_v, format_rate(config.vi_rate), pair.vi)
-    zh_v = resolve_zh_voice(config, pair.index, step_type)
-    safe_zh = pick_safe_voice(zh_v, pair.zh, config.vi_voice, zh_v)
+
+    zh_raw = resolve_zh_voice(config, pair.index, step_type)
+    zh_v = map_to_local_zh_voice(zh_raw) if is_local else zh_raw
+    safe_zh = pick_safe_voice(zh_v, pair.zh, vi_base, zh_v)
     if step_type == "zh_normal":
         return (safe_zh, format_rate(config.zh_normal_rate), pair.zh)
     if step_type == "zh_slow":
@@ -208,10 +231,13 @@ def resolve_step_spec(pair: DialoguePair, step_type: str, config: BuildConfig) -
 
 
 def resolve_intro_voice_spec(pair: DialoguePair, config: BuildConfig) -> Optional[Tuple[str, str, str]]:
+    is_local = config.tts_engine == "local_gpu"
     if config.intro_mode in ("voice_vi", "chime_and_voice"):
-        return (config.vi_voice, format_rate(0), f"Câu {pair.index}")
+        v_vi = map_to_local_vi_voice(config.vi_voice) if is_local else config.vi_voice
+        return (v_vi, format_rate(0), f"Câu {pair.index}")
     if config.intro_mode == "voice_zh":
-        zh_v = resolve_zh_voice(config, pair.index, "zh_normal")
+        zh_raw = resolve_zh_voice(config, pair.index, "zh_normal")
+        zh_v = map_to_local_zh_voice(zh_raw) if is_local else zh_raw
         return (zh_v, format_rate(0), f"第{pair.index}句")
     return None
 
@@ -233,18 +259,12 @@ def has_speakable_content(text: str) -> bool:
 
 
 def pick_safe_voice(voice: str, text: str, fallback_vi: str, fallback_zh: str) -> str:
-    """
-    Bảo vệ trường hợp văn bản dài bị lệch dòng:
-    - Nếu đang chọn giọng Tiếng Việt nhưng nội dung chỉ toàn chữ Hán (không có chữ cái Latin/số),
-      tự chuyển sang giọng Tiếng Trung để tránh lỗi 1006 từ máy chủ Microsoft.
-    - Ngược lại, nếu giọng Tiếng Trung gặp dòng hoàn toàn không có chữ Hán hay số mà chỉ có chữ Việt,
-      tự chuyển sang giọng Tiếng Việt.
-    """
+    """Bảo vệ trường hợp văn bản dài bị lệch dòng cho cả giọng Local GPU lẫn Online."""
     has_cjk = contains_cjk(text)
     has_latin = bool(_LATIN_ALNUM_RE.search(text))
-    if voice.startswith("vi-") and has_cjk and not has_latin:
+    if is_vietnamese_voice_id(voice) and has_cjk and not has_latin:
         return fallback_zh
-    if voice.startswith("zh-") and not has_cjk and has_latin:
+    if is_chinese_voice_id(voice) and not has_cjk and has_latin:
         return fallback_vi
     return voice
 
@@ -256,6 +276,109 @@ def alternate_backup_voice(voice: str) -> str:
     if voice.startswith("zh-TW"):
         return "zh-TW-YunJheNeural" if "HsiaoChen" in voice else "zh-TW-HsiaoChenNeural"
     return "zh-CN-YunxiNeural" if "Xiaoxiao" in voice else "zh-CN-XiaoxiaoNeural"
+
+
+def _google_tts_fallback_sync(text: str, is_zh: bool, rate_str: str) -> bytes:
+    """Dự phòng tự động sang Google TTS khi IP bị Microsoft Edge TTS tạm chặn (mã 1006)."""
+    import io
+    import subprocess
+    from gtts import gTTS
+    import imageio_ffmpeg
+
+    lang = "zh-CN" if is_zh else "vi"
+    buf = io.BytesIO()
+    gTTS(text=text, lang=lang).write_to_fp(buf)
+    raw_mp3 = buf.getvalue()
+
+    speed = rate_str_to_speed(rate_str)
+    cmd = [
+        imageio_ffmpeg.get_ffmpeg_exe(),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-vn",
+    ]
+    if abs(speed - 1.0) >= 0.04:
+        cmd.extend(["-filter:a", f"atempo={max(0.5, min(2.0, speed)):.3f}"])
+    cmd.extend(
+        [
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            "-codec:a",
+            "libmp3lame",
+            "-b:a",
+            "48k",
+            "-reservoir",
+            "0",
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "0",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ]
+    )
+    proc = subprocess.run(cmd, input=raw_mp3, capture_output=True, check=True)
+    out = bytearray()
+    pos = 0
+    stdout = proc.stdout
+    while pos + FRAME_SIZE_BYTES <= len(stdout):
+        if stdout[pos] == 0xFF and (stdout[pos + 1] & 0xFE) == 0xF2:
+            out.extend(stdout[pos : pos + FRAME_SIZE_BYTES])
+            pos += FRAME_SIZE_BYTES
+        else:
+            pos += 1
+    return bytes(out)
+
+
+def _save_to_cache_atomic(cache_dir: Path, cache_file: Path, data: bytes) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_file = cache_dir / f"{cache_file.stem}.{random.randint(1000, 9999)}.tmp"
+    tmp_file.write_bytes(data)
+    tmp_file.replace(cache_file)
+
+
+async def synthesize_single_any_engine(
+    text: str,
+    voice: str,
+    rate_str: str,
+    cache_dir: Path,
+    tts_engine: str = "local_gpu",
+) -> bytes:
+    """Dùng cho API Nghe thử (Preview) & phát âm từ vựng ở cả chế độ Local GPU lẫn Online."""
+    cleaned_text = sanitize_tts_text(text)
+    if not cleaned_text or not has_speakable_content(cleaned_text):
+        return make_silence_bytes(0.4)
+
+    use_local = tts_engine == "local_gpu" or not voice.startswith(("vi-", "zh-"))
+    if use_local and LOCAL_GPU_MANAGER.get_gpu_status()["available"]:
+        is_zh = is_chinese_voice_id(voice) or (contains_cjk(cleaned_text) and not bool(_LATIN_ALNUM_RE.search(cleaned_text)))
+        eff_voice = map_to_local_zh_voice(voice) if is_zh else map_to_local_vi_voice(voice)
+        cf = get_clip_cache_path(cache_dir, f"local:{eff_voice}", rate_str, cleaned_text)
+        if cf.exists() and cf.stat().st_size >= FRAME_SIZE_BYTES:
+            return cf.read_bytes()
+        mp3_bytes = await asyncio.to_thread(
+            LOCAL_GPU_MANAGER.synthesize_single_mp3,
+            cleaned_text,
+            eff_voice,
+            rate_str,
+            is_zh,
+            None,
+        )
+        _save_to_cache_atomic(cache_dir, cf, mp3_bytes)
+        return mp3_bytes
+
+    return await synthesize_clip_with_cache(
+        text=cleaned_text,
+        voice=voice,
+        rate_str=rate_str,
+        cache_dir=cache_dir,
+    )
 
 
 def get_clip_cache_path(cache_dir: Path, voice: str, rate_str: str, text: str) -> Path:
@@ -422,6 +545,22 @@ async def synthesize_clip_with_cache(
                 await asyncio.sleep(1.5 * attempt)
 
     preview_txt = cleaned_text[:45] + ("..." if len(cleaned_text) > 45 else "")
+    # Dự phòng cuối cùng cho chế độ Online: nếu Microsoft chặn IP (1006), tự chuyển qua Google TTS
+    try:
+        if on_status_msg:
+            on_status_msg(f"🔄 Edge TTS đang chặn IP ở câu #{sentence_idx}, tự chuyển sang Google TTS dự phòng...")
+        fallback_bytes = await asyncio.to_thread(
+            _google_tts_fallback_sync,
+            cleaned_text,
+            is_chinese_voice_id(voice),
+            rate_str,
+        )
+        if len(fallback_bytes) >= FRAME_SIZE_BYTES:
+            _save_to_cache_atomic(cache_dir, cache_file, fallback_bytes)
+            return fallback_bytes
+    except Exception:
+        pass
+
     raise RuntimeError(
         f"Lỗi gọi Edge TTS ở câu #{sentence_idx} (\"{preview_txt}\") sau {max_retries} lần thử ({voice}, {rate_str}): {last_err}"
     )
@@ -617,8 +756,9 @@ async def build_lesson_bundle(
     total_clips = len(unique_specs)
     completed_clips = 0
     clip_results: Dict[Tuple[str, str, str], bytes] = {}
+    use_local_gpu = config.tts_engine == "local_gpu" and LOCAL_GPU_MANAGER.get_gpu_status()["available"]
 
-    # Bước 1: Quét nhanh bộ nhớ đệm (Cache Pre-Sweep) không tốn kết nối mạng hay nhịp chờ
+    # Bước 1: Quét nhanh bộ nhớ đệm (Cache Pre-Sweep)
     uncached_specs: List[Tuple[str, str, str, int]] = []
     for voice, rate_str, txt, s_idx in unique_specs:
         cleaned_txt = sanitize_tts_text(txt)
@@ -627,8 +767,9 @@ async def build_lesson_bundle(
             completed_clips += 1
             continue
 
-        orig_cf = get_clip_cache_path(cache_dir, voice, rate_str, txt)
-        clean_cf = get_clip_cache_path(cache_dir, voice, rate_str, cleaned_txt)
+        cache_voice_tag = f"local:{voice}" if use_local_gpu else voice
+        orig_cf = get_clip_cache_path(cache_dir, cache_voice_tag, rate_str, txt)
+        clean_cf = get_clip_cache_path(cache_dir, cache_voice_tag, rate_str, cleaned_txt)
         if orig_cf.exists() and orig_cf.stat().st_size >= FRAME_SIZE_BYTES:
             clip_results[(voice, rate_str, txt)] = orig_cf.read_bytes()
             completed_clips += 1
@@ -646,8 +787,92 @@ async def build_lesson_bundle(
             f"Đã nạp sẵn {completed_clips}/{total_clips} đoạn âm thanh từ bộ nhớ đệm...",
         )
 
-    # Bước 2: Chỉ tải qua mạng các đoạn chưa có trong cache, với Smart Pacing & Global Cooldown
-    if uncached_specs:
+    # Bước 2A: Chạy 100% LOCAL OFFLINE trên GPU CUDA (VieNeu-TTS v3 Turbo + Kokoro-82M)
+    if uncached_specs and use_local_gpu:
+        vi_groups: Dict[Tuple[str, str], List[Tuple[str, int]]] = {}
+        zh_items: List[Tuple[str, str, str, int]] = []
+
+        for voice, rate_str, txt, s_idx in uncached_specs:
+            if is_chinese_voice_id(voice):
+                zh_items.append((voice, rate_str, txt, s_idx))
+            else:
+                vi_groups.setdefault((voice, rate_str), []).append((txt, s_idx))
+
+        # 1) Tổng hợp Tiếng Việt theo Batch CUDA siêu tốc (16 câu / batch trên RTX 3060)
+        BATCH_SZ = 16
+        for (v_vi, r_vi), items in vi_groups.items():
+            for b_start in range(0, len(items), BATCH_SZ):
+                if cancel_event and cancel_event.is_set():
+                    raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+                sub = items[b_start : b_start + BATCH_SZ]
+                clean_texts = [sanitize_tts_text(t) for (t, _) in sub]
+                first_s_idx = sub[0][1]
+                last_s_idx = sub[-1][1]
+
+                if on_progress:
+                    on_progress(
+                        completed_clips,
+                        total_clips,
+                        first_s_idx,
+                        f"🖥️ [GPU VieNeu-TTS] Đang tạo batch Tiếng Việt câu #{first_s_idx}–#{last_s_idx} ({completed_clips}/{total_clips})...",
+                    )
+
+                mp3_list = await asyncio.to_thread(
+                    LOCAL_GPU_MANAGER.synthesize_vi_batch_mp3,
+                    clean_texts,
+                    v_vi,
+                    r_vi,
+                    (lambda msg: on_progress(completed_clips, total_clips, first_s_idx, msg)) if on_progress else None,
+                )
+
+                for (orig_txt, _s_i), clean_t, mp3_b in zip(sub, clean_texts, mp3_list):
+                    cf = get_clip_cache_path(cache_dir, f"local:{v_vi}", r_vi, clean_t)
+                    _save_to_cache_atomic(cache_dir, cf, mp3_b)
+                    clip_results[(v_vi, r_vi, orig_txt)] = mp3_b
+                    completed_clips += 1
+
+                if on_progress:
+                    on_progress(
+                        completed_clips,
+                        total_clips,
+                        last_s_idx,
+                        f"🖥️ [GPU VieNeu-TTS] Đã xong câu #{last_s_idx} ({completed_clips}/{total_clips} đoạn)",
+                    )
+
+        # 2) Tổng hợp Tiếng Trung trên GPU bằng Kokoro-82M
+        for v_zh, r_zh, orig_txt, s_idx in zh_items:
+            if cancel_event and cancel_event.is_set():
+                raise asyncio.CancelledError("Đã hủy theo yêu cầu người dùng.")
+            clean_t = sanitize_tts_text(orig_txt)
+            if on_progress:
+                on_progress(
+                    completed_clips,
+                    total_clips,
+                    s_idx,
+                    f"🖥️ [GPU Kokoro] Đang đọc Tiếng Trung câu #{s_idx}/{len(pairs)} ({r_zh}) — {completed_clips}/{total_clips}...",
+                )
+            mp3_b = await asyncio.to_thread(
+                LOCAL_GPU_MANAGER.synthesize_single_mp3,
+                clean_t,
+                v_zh,
+                r_zh,
+                True,
+                (lambda msg: on_progress(completed_clips, total_clips, s_idx, msg)) if on_progress else None,
+            )
+            cf = get_clip_cache_path(cache_dir, f"local:{v_zh}", r_zh, clean_t)
+            _save_to_cache_atomic(cache_dir, cf, mp3_b)
+            clip_results[(v_zh, r_zh, orig_txt)] = mp3_b
+            completed_clips += 1
+            if on_progress:
+                on_progress(
+                    completed_clips,
+                    total_clips,
+                    s_idx,
+                    f"🖥️ [GPU Kokoro] Đã tạo xong đoạn {completed_clips}/{total_clips} (câu #{s_idx})",
+                )
+
+    # Bước 2B: Chế độ Online (Edge TTS + Smart Pacing + Dự phòng Google TTS)
+    elif uncached_specs:
         safe_concurrency = max(1, min(config.concurrency, 3))
         base_pace = 0.34 if len(uncached_specs) >= 120 else 0.24
         coordinator = _EdgeRateCoordinator(base_interval_sec=base_pace)
@@ -681,7 +906,7 @@ async def build_lesson_bundle(
                         completed_clips,
                         total_clips,
                         sentence_idx,
-                        f"Đang tạo giọng đọc câu #{sentence_idx}/{len(pairs)} ({completed_clips}/{total_clips} đoạn âm thanh)",
+                        f"☁️ Đang tạo giọng đọc câu #{sentence_idx}/{len(pairs)} ({completed_clips}/{total_clips} đoạn âm thanh)",
                     )
 
         tasks = [

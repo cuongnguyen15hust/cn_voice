@@ -38,6 +38,8 @@ const els = {
   btnResetSteps: document.getElementById("btnResetSteps"),
   btnAddRow: document.getElementById("btnAddRow"),
   btnSendToVocab: document.getElementById("btnSendToVocab"),
+  ttsEngine: document.getElementById("ttsEngine"),
+  gpuStatusBadge: document.getElementById("gpuStatusBadge"),
   viVoice: document.getElementById("viVoice"),
   zhVoiceMode: document.getElementById("zhVoiceMode"),
   zhVoice: document.getElementById("zhVoice"),
@@ -88,6 +90,13 @@ const els = {
 };
 
 let presetsCatalog = [];
+let voiceCatalog = {
+  local_vi: [],
+  local_zh: [],
+  online_vi: [],
+  online_zh: [],
+  gpu_available: false,
+};
 let currentSteps = [];
 let currentPairs = [];
 let activeTimeline = [];
@@ -130,8 +139,37 @@ function getRateForStep(type) {
 }
 
 // --- Lưu nháp tự động (Tính năng 7) ---
+function populateVoiceSelectsForEngine(engine, desiredVi, desiredZh1, desiredZh2) {
+  const isLocal = engine === "local_gpu" && voiceCatalog.gpu_available;
+  const viList = isLocal ? voiceCatalog.local_vi : voiceCatalog.online_vi;
+  const zhList = isLocal ? voiceCatalog.local_zh : voiceCatalog.online_zh;
+
+  const curVi = desiredVi || els.viVoice.value;
+  const curZh1 = desiredZh1 || els.zhVoice.value;
+  const curZh2 = desiredZh2 || els.zhVoice2.value;
+
+  els.viVoice.innerHTML = viList
+    .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`)
+    .join("");
+  const zhHtml = zhList
+    .map((v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`)
+    .join("");
+  els.zhVoice.innerHTML = zhHtml;
+  els.zhVoice2.innerHTML = zhHtml;
+
+  if (viList.some((v) => v.id === curVi)) els.viVoice.value = curVi;
+  else if (viList.length) els.viVoice.value = viList[0].id;
+
+  if (zhList.some((v) => v.id === curZh1)) els.zhVoice.value = curZh1;
+  else if (zhList.length) els.zhVoice.value = zhList[0].id;
+
+  if (zhList.some((v) => v.id === curZh2)) els.zhVoice2.value = curZh2;
+  else if (zhList.length > 1) els.zhVoice2.value = zhList[4]?.id || zhList[1].id;
+}
+
 function gatherSettings() {
   return {
+    tts_engine: els.ttsEngine ? els.ttsEngine.value : "local_gpu",
     vi_voice: els.viVoice.value,
     zh_voice_mode: els.zhVoiceMode.value,
     zh_voice: els.zhVoice.value,
@@ -155,10 +193,15 @@ function gatherSettings() {
 
 function applySettings(s) {
   if (!s) return;
-  if (s.vi_voice) els.viVoice.value = s.vi_voice;
+  if (els.ttsEngine) {
+    if (s.tts_engine && (s.tts_engine !== "local_gpu" || voiceCatalog.gpu_available)) {
+      els.ttsEngine.value = s.tts_engine;
+    } else if (voiceCatalog.gpu_available) {
+      els.ttsEngine.value = "local_gpu";
+    }
+    populateVoiceSelectsForEngine(els.ttsEngine.value, s.vi_voice, s.zh_voice, s.zh_voice_2);
+  }
   if (s.zh_voice_mode) els.zhVoiceMode.value = s.zh_voice_mode;
-  if (s.zh_voice) els.zhVoice.value = s.zh_voice;
-  if (s.zh_voice_2) els.zhVoice2.value = s.zh_voice_2;
   if (s.vi_rate !== undefined) els.normRate.value = s.vi_rate;
   if (s.zh_slow_rate !== undefined) els.slowRate.value = s.zh_slow_rate;
   if (s.zh_slower_rate !== undefined) els.slowerRate.value = s.zh_slower_rate;
@@ -411,23 +454,44 @@ async function loadConfig(isInitial = false) {
   const data = await res.json();
 
   if (isInitial) {
-    els.viVoice.innerHTML = data.vi_voices
-      .map((v) => `<option value="${v.id}">${escapeHtml(v.label)}</option>`)
-      .join("");
-    const zhOptions = data.zh_voices
-      .map((v) => `<option value="${v.id}">${escapeHtml(v.label)}</option>`)
-      .join("");
-    els.zhVoice.innerHTML = zhOptions;
-    els.zhVoice2.innerHTML = zhOptions;
+    const gpu = data.gpu_status || {};
+    voiceCatalog = {
+      local_vi: data.local_vi_voices || [],
+      local_zh: data.local_zh_voices || [],
+      online_vi: data.vi_voices || [],
+      online_zh: data.zh_voices || [],
+      gpu_available: Boolean(gpu.available),
+    };
+
+    if (els.gpuStatusBadge) {
+      if (gpu.available && gpu.cuda) {
+        els.gpuStatusBadge.textContent = `🟢 ${gpu.gpu_name} (${gpu.vram_gb}GB VRAM)`;
+        els.gpuStatusBadge.className = "v-badge v-badge-green";
+      } else if (gpu.available) {
+        els.gpuStatusBadge.textContent = "🟡 Local TTS (CPU)";
+        els.gpuStatusBadge.className = "v-badge v-badge-gold";
+      } else {
+        els.gpuStatusBadge.textContent = "☁️ Chế độ Online";
+        els.gpuStatusBadge.className = "v-badge v-badge-muted";
+        if (els.ttsEngine) els.ttsEngine.value = "edge_online";
+      }
+    }
+
+    if (els.ttsEngine) {
+      els.ttsEngine.value = data.defaults.tts_engine || (voiceCatalog.gpu_available ? "local_gpu" : "edge_online");
+    }
+    populateVoiceSelectsForEngine(
+      els.ttsEngine ? els.ttsEngine.value : "edge_online",
+      data.defaults.vi_voice,
+      data.defaults.zh_voice,
+      data.defaults.zh_voice_2
+    );
 
     presetsCatalog = data.presets || [];
     els.presetSelect.innerHTML =
       presetsCatalog.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("") +
       `<option value="custom">⚙️ Kịch bản tùy chỉnh</option>`;
 
-    els.viVoice.value = data.defaults.vi_voice;
-    els.zhVoice.value = data.defaults.zh_voice;
-    els.zhVoice2.value = data.defaults.zh_voice_2;
     currentSteps = (data.defaults.steps || []).map((s) => ({ ...s }));
 
     // Khôi phục bản nháp từ localStorage nếu có
@@ -459,7 +523,8 @@ const neuralAudioCache = new Map();
 async function playPreview(text, voice, rate) {
   const clean = String(text || "").trim();
   if (!clean) return;
-  const key = `${voice}|${Number(rate)}|${clean}`;
+  const ttsEngine = els.ttsEngine ? els.ttsEngine.value : "local_gpu";
+  const key = `${ttsEngine}|${voice}|${Number(rate)}|${clean}`;
   if (neuralAudioCache.has(key)) {
     els.previewAudio.src = neuralAudioCache.get(key);
     els.previewAudio.play().catch(() => {});
@@ -468,7 +533,7 @@ async function playPreview(text, voice, rate) {
   const res = await fetch("/api/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: clean, voice, rate: Number(rate) }),
+    body: JSON.stringify({ text: clean, voice, rate: Number(rate), tts_engine: ttsEngine }),
   });
   if (!res.ok) {
     throw new Error("Không thể tạo âm thanh nghe thử.");
@@ -802,6 +867,11 @@ els.btnSendToVocab?.addEventListener("click", () => {
 document.getElementById("wsTabVoice")?.addEventListener("click", () => window.switchWorkspace("voice"));
 document.getElementById("wsTabVocab")?.addEventListener("click", () => window.switchWorkspace("vocab"));
 document.getElementById("brandLogo")?.addEventListener("click", () => window.switchWorkspace("voice"));
+
+els.ttsEngine?.addEventListener("change", () => {
+  populateVoiceSelectsForEngine(els.ttsEngine.value);
+  saveDraft();
+});
 
 [
   els.viVoice,

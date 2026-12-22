@@ -11,6 +11,7 @@ import webbrowser
 
 from aiohttp import web
 
+from core.local_gpu_tts import LOCAL_GPU_MANAGER, LOCAL_VI_VOICES, LOCAL_ZH_VOICES
 from core.mp3_builder import (
     CBR_BITRATE_BPS,
     CHIME_MP3_PATH,
@@ -22,7 +23,7 @@ from core.mp3_builder import (
     build_lesson_bundle,
     default_steps,
     format_rate,
-    synthesize_clip_with_cache,
+    synthesize_single_any_engine,
 )
 from core.parser import chinese_to_pinyin, normalize_pairs_payload, parse_dialogue_text
 from core.vocab_store import VocabStore, parse_vocab_import_text
@@ -118,16 +119,22 @@ async def handle_index(_request: web.Request) -> web.StreamResponse:
 
 
 async def handle_config(_request: web.Request) -> web.Response:
+    gpu_info = LOCAL_GPU_MANAGER.get_gpu_status()
+    default_engine = "local_gpu" if gpu_info.get("available") else "edge_online"
     return web.json_response(
         {
+            "gpu_status": gpu_info,
+            "local_vi_voices": LOCAL_VI_VOICES,
+            "local_zh_voices": LOCAL_ZH_VOICES,
             "vi_voices": VI_VOICES,
             "zh_voices": ZH_VOICES,
             "presets": PRESETS,
             "step_types": STEP_TYPES_META,
             "defaults": {
-                "vi_voice": "vi-VN-HoaiMyNeural",
-                "zh_voice": "zh-CN-XiaoxiaoNeural",
-                "zh_voice_2": "zh-CN-YunxiNeural",
+                "tts_engine": default_engine,
+                "vi_voice": "Trúc Ly" if default_engine == "local_gpu" else "vi-VN-HoaiMyNeural",
+                "zh_voice": "zf_xiaoxiao" if default_engine == "local_gpu" else "zh-CN-XiaoxiaoNeural",
+                "zh_voice_2": "zm_yunxi" if default_engine == "local_gpu" else "zh-CN-YunxiNeural",
                 "zh_voice_mode": "single",
                 "vi_rate": 0,
                 "zh_normal_rate": 0,
@@ -177,17 +184,19 @@ async def handle_chime(_request: web.Request) -> web.StreamResponse:
 async def handle_preview(request: web.Request) -> web.Response:
     payload = await request.json()
     text = str(payload.get("text", "")).strip()
-    voice = str(payload.get("voice", "zh-CN-XiaoxiaoNeural")).strip()
+    voice = str(payload.get("voice", "zf_xiaoxiao")).strip()
     rate = int(payload.get("rate", 0))
+    tts_engine = str(payload.get("tts_engine", "local_gpu")).strip()
     if not text:
         return web.json_response({"error": "Nội dung nghe thử không được để trống."}, status=400)
 
     try:
-        mp3_bytes = await synthesize_clip_with_cache(
+        mp3_bytes = await synthesize_single_any_engine(
             text=text,
             voice=voice,
             rate_str=format_rate(rate),
             cache_dir=CACHE_DIR,
+            tts_engine=tts_engine,
         )
         return web.Response(body=mp3_bytes, content_type="audio/mpeg")
     except Exception as exc:
@@ -345,10 +354,16 @@ async def handle_create_job(request: web.Request) -> web.Response:
         if not steps:
             steps = default_steps()
 
+    gpu_ok = bool(LOCAL_GPU_MANAGER.get_gpu_status().get("available"))
+    req_engine = str(payload.get("tts_engine", "local_gpu" if gpu_ok else "edge_online"))
+    if req_engine not in ("local_gpu", "edge_online"):
+        req_engine = "local_gpu" if gpu_ok else "edge_online"
+
     config = BuildConfig(
-        vi_voice=str(payload.get("vi_voice", "vi-VN-HoaiMyNeural")),
-        zh_voice=str(payload.get("zh_voice", "zh-CN-XiaoxiaoNeural")),
-        zh_voice_2=str(payload.get("zh_voice_2", "zh-CN-YunxiNeural")),
+        tts_engine=req_engine,
+        vi_voice=str(payload.get("vi_voice", "Trúc Ly" if req_engine == "local_gpu" else "vi-VN-HoaiMyNeural")),
+        zh_voice=str(payload.get("zh_voice", "zf_xiaoxiao" if req_engine == "local_gpu" else "zh-CN-XiaoxiaoNeural")),
+        zh_voice_2=str(payload.get("zh_voice_2", "zm_yunxi" if req_engine == "local_gpu" else "zh-CN-YunxiNeural")),
         zh_voice_mode=str(payload.get("zh_voice_mode", "single")),
         vi_rate=max(-70, min(70, int(payload.get("vi_rate", 0)))),
         zh_normal_rate=max(-70, min(70, int(payload.get("zh_normal_rate", 0)))),
